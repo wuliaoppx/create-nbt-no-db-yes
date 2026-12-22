@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "cart_vault",
+  "version": "${version}",
+  "name": "Cart Vault",
+  "description": "Stores Create Fly minecart contraptions in the world save and leaves a UUID reference in the item.",
+  "license": "MIT",
+  "environment": "*",
+  "mixins": ["cart_vault.fabric.mixins.json"],
+  "depends": {
+    "fabricloader": ">=${loaderVersion}",
+    "minecraft": "=${minecraftVersion}",
+    "java": ">=25",
+    "create": "=${createVersion}"
+  }
+}

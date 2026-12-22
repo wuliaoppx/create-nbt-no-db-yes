@@ -1,0 +1,61 @@
+plugins {
+    id 'java'
+    id 'net.neoforged.moddev' version '2.0.148'
+}
+
+group = 'io.github.cartvault'
+version = '0.2.0'
+
+base {
+    archivesName = 'cart-vault-neoforge-1.21.1'
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+sourceSets.main.java.srcDir('../common/src/main/java')
+if (providers.gradleProperty('verifyCartVault').isPresent()) {
+    sourceSets.main.java.srcDir('src/gameTest/java')
+    sourceSets.main.resources.srcDir('src/gameTest/resources')
+}
+
+repositories {
+    maven {
+        url = 'https://api.modrinth.com/maven'
+        content { includeGroup 'maven.modrinth' }
+    }
+}
+
+dependencies {
+    def createJar = providers.gradleProperty('createJar').orNull
+    implementation(createJar == null ? 'maven.modrinth:create:UjX6dr61' : files(createJar))
+}
+
+neoForge {
+    version = '21.1.268'
+
+    runs {
+        server {
+            server()
+            programArgument '--nogui'
+        }
+        gameTestServer {
+            type = 'gameTestServer'
+            gameDirectory = project.file('build/gameTestRun')
+            systemProperty 'neoforge.enabledGameTestNamespaces', 'cart_vault'
+        }
+    }
+
+    mods {
+        cart_vault {
+            sourceSet sourceSets.main
+        }
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+tasks.named('jar').configure {
+    exclude 'io/github/cartvault/neoforge/CartVaultGameTest*.class', 'data/cart_vault/structure/game_test.nbt'
+    from('../LICENSE') { into 'META-INF' }
+}

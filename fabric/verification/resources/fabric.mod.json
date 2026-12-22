@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "id": "cart_vault_smoke",
+  "version": "1",
+  "environment": "server",
+  "mixins": ["cart_vault_smoke.mixins.json"],
+  "depends": { "cart_vault": "*" }
+}

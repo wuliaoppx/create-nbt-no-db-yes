@@ -1,0 +1,33 @@
+modLoader = "javafml"
+loaderVersion = "[4,)"
+license = "MIT"
+
+[[mods]]
+modId = "cart_vault"
+version = "0.2.0"
+displayName = "Cart Vault"
+description = "Stores Create minecart contraption payloads in the world save and references them by UUID."
+
+[[dependencies.cart_vault]]
+modId = "minecraft"
+type = "required"
+versionRange = "[1.21.1]"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.cart_vault]]
+modId = "neoforge"
+type = "required"
+versionRange = "[21.1.219,21.2)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.cart_vault]]
+modId = "create"
+type = "required"
+versionRange = "[6.0.10]"
+ordering = "AFTER"
+side = "BOTH"
+
+[[mixins]]
+config = "cart_vault.neoforge.mixins.json"

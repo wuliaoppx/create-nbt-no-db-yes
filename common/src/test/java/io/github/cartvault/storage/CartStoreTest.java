@@ -1,0 +1,225 @@
+package io.github.cartvault.storage;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
+
+public final class CartStoreTest {
+    private CartStoreTest() {
+    }
+
+    public static void main(String[] args) throws Exception {
+        Path sandbox = Files.createTempDirectory(Path.of(args[0]), "cart-store-test-");
+        try {
+            roundTripAndExpiry(sandbox.resolve("world"));
+            capacityAndRollback(sandbox.resolve("capacity"));
+            concurrentClose(sandbox.resolve("concurrent"));
+            System.out.println("Passed: persistence, zero opens on warm reads, expiry, LRU, oversized streaming, rollback, and session isolation");
+        } finally {
+            try (var paths = Files.walk(sandbox)) {
+                for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                    Files.delete(path);
+                }
+            }
+        }
+    }
+
+    private static void roundTripAndExpiry(Path world) throws IOException {
+        AtomicLong clock = new AtomicLong();
+        long idle = TimeUnit.MINUTES.toNanos(10);
+        CartCache cache = new CartCache(10 * 1024 * 1024, idle, clock::get);
+        CartStore store = new CartStore(world, cache);
+        byte[] original = "minecart data with no inventory-size constraint".repeat(80_000).getBytes(StandardCharsets.UTF_8);
+        UUID id = store.write(stream -> {
+            try (GZIPOutputStream gzip = new GZIPOutputStream(stream)) {
+                gzip.write(original);
+            }
+        });
+        Path entry = record(world, id);
+        byte[] compressed = Files.readAllBytes(entry);
+        Files.delete(entry);
+        check(Arrays.equals(original, store.read(id, CartStoreTest::decompress)), "Fresh pickup opened the absent disk file");
+        clock.set(idle - 1);
+        check(Arrays.equals(original, store.read(id, CartStoreTest::decompress)), "A hit before expiry did not use the cache");
+        clock.set(idle + 1);
+        check(Arrays.equals(original, store.read(id, CartStoreTest::decompress)), "A read did not reset the idle timer");
+        expectMissing(new CartStore(world.resolve("another-world"), cache), id);
+        clock.addAndGet(idle);
+        cache.sweep();
+        check(cache.allocatedBytes() == 0, "Inactive entry was not swept");
+        expectMissing(store, id);
+
+        Files.write(entry, compressed);
+        check(Arrays.equals(original, store.read(id, CartStoreTest::decompress)), "Cold read did not load the disk record");
+        Files.delete(entry);
+        check(Arrays.equals(original, store.read(id, CartStoreTest::decompress)), "Cold read did not warm a complete record");
+        store.close();
+        check(cache.allocatedBytes() == 0, "Closing the world kept cached bytes");
+        CartStore reopened = new CartStore(world, cache);
+        expectMissing(reopened, id);
+        Files.write(entry, new byte[] {0, 1, 2});
+        try {
+            reopened.read(id, CartStoreTest::decompress);
+            throw new AssertionError("Invalid GZIP was accepted");
+        } catch (IOException expected) {
+            check(cache.allocatedBytes() == 0, "A failed read was cached");
+        }
+        Files.write(entry, compressed);
+        check(Arrays.equals(original, reopened.read(id, CartStoreTest::decompress)), "A restored file remained unusable");
+        reopened.close();
+    }
+
+    private static void capacityAndRollback(Path world) throws IOException {
+        CartCache cache = new CartCache(3000, 1_000_000, () -> 0);
+        CartStore first = new CartStore(world, cache);
+        CartStore other = new CartStore(world.resolve("other"), cache);
+        UUID oldest = first.write(stream -> stream.write(11));
+        UUID accessed = other.write(stream -> stream.write(22));
+        check(other.read(accessed, InputStream::read) == 22, "Second world could not read its data");
+        check(first.read(oldest, InputStream::read) == 11, "LRU touch failed");
+        UUID recent = first.write(stream -> stream.write(33));
+        Files.delete(record(world, oldest));
+        Files.delete(record(world.resolve("other"), accessed));
+        check(first.read(oldest, InputStream::read) == 11, "Shared LRU lost the recently touched record");
+        expectMissing(other, accessed);
+
+        byte[] oversized = new byte[6000];
+        Arrays.fill(oversized, (byte) 7);
+        UUID big = first.write(stream -> {
+            for (int offset = 0; offset < oversized.length; offset += 100) {
+                stream.write(oversized, offset, 100);
+                check(cache.allocatedBytes() <= 3000, "Capture and entries exceeded shared byte budget");
+            }
+        });
+        check(Arrays.equals(oversized, first.read(big, InputStream::readAllBytes)), "Oversized record lost bytes");
+        Files.delete(record(world, big));
+        expectMissing(first, big);
+
+        long allocated = cache.allocatedBytes();
+        try {
+            first.write(stream -> {
+                stream.write(42);
+                throw new IOException("Expected write failure");
+            });
+            throw new AssertionError("The failed write returned a UUID");
+        } catch (IOException expected) {
+            check("Expected write failure".equals(expected.getMessage()), "Unexpected write error: " + expected);
+        }
+        try (var entries = Files.list(world.resolve("data/cart_vault"))) {
+            check(entries.map(path -> path.getFileName().toString()).toList().equals(List.of(recent + ".nbt")),
+                "The failed write published an entry or left a temporary file");
+        }
+        check(cache.allocatedBytes() == allocated, "The failed write leaked its capture");
+        first.close();
+        other.close();
+    }
+
+    private static void concurrentClose(Path world) throws Exception {
+        CartCache cache = new CartCache(3000, 1_000_000, () -> 0);
+        CartStore first = new CartStore(world, cache);
+        UUID id = first.write(stream -> stream.write(17));
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var pending = executor.submit(() -> first.read(id, stream -> {
+                started.countDown();
+                try {
+                    check(finish.await(5, TimeUnit.SECONDS), "Timed out waiting to finish the read");
+                } catch (InterruptedException failure) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(failure);
+                }
+                return stream.read();
+            }));
+            check(started.await(5, TimeUnit.SECONDS), "Concurrent read did not start");
+            first.close();
+            check(cache.allocatedBytes() > 0, "Active read buffer stopped counting against the budget");
+            CartStore second = new CartStore(world, cache);
+            Files.write(record(world, id), new byte[] {28});
+            check(second.read(id, InputStream::read) == 28, "Reopened world reused the previous world cache");
+            finish.countDown();
+            check(pending.get(5, TimeUnit.SECONDS) == 17, "Closing the cache invalidated the active read");
+            second.close();
+            check(cache.allocatedBytes() == 0, "Closed cache retained an active read after release");
+
+            CartStore third = new CartStore(world, cache);
+            check(third.read(id, stream -> {
+                int value = stream.read();
+                third.close();
+                return value;
+            }) == 28, "Cold read did not complete during shutdown");
+            check(cache.allocatedBytes() == 0, "An in-flight read repopulated the closed cache");
+
+            CartStore writer = new CartStore(world, cache);
+            byte[] body = new byte[1500];
+            CountDownLatch buffering = new CountDownLatch(1);
+            CountDownLatch publish = new CountDownLatch(1);
+            var writing = executor.submit(() -> writer.write(stream -> {
+                stream.write(body);
+                buffering.countDown();
+                try {
+                    check(publish.await(5, TimeUnit.SECONDS), "Timed out waiting to publish the write");
+                } catch (InterruptedException failure) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(failure);
+                }
+            }));
+            try {
+                check(buffering.await(5, TimeUnit.SECONDS), "Concurrent capture did not start");
+                CartStore contender = new CartStore(world.resolve("contender"), cache);
+                UUID written = contender.write(stream -> stream.write(99));
+                check(cache.allocatedBytes() <= 3000, "Concurrent captures exceeded the budget");
+                check(Files.readAllBytes(record(world.resolve("contender"), written))[0] == 99,
+                    "An unavailable cache buffer interrupted a successful disk write");
+                writer.close();
+            } finally {
+                publish.countDown();
+            }
+            check(Files.size(record(world, writing.get(5, TimeUnit.SECONDS))) == body.length,
+                "A pending write failed when caching was closed");
+            check(cache.allocatedBytes() == 0, "An in-flight write repopulated the closed cache");
+        } finally {
+            finish.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    private static byte[] decompress(InputStream stream) throws IOException {
+        try (GZIPInputStream gzip = new GZIPInputStream(stream)) {
+            return gzip.readAllBytes();
+        }
+    }
+
+    private static Path record(Path world, UUID id) {
+        return world.resolve("data/cart_vault").resolve(id + ".nbt");
+    }
+
+    private static void expectMissing(CartStore store, UUID id) throws IOException {
+        try {
+            store.read(id, InputStream::readAllBytes);
+            throw new AssertionError("A missing disk file unexpectedly resolved");
+        } catch (NoSuchFileException expected) {
+            // An evicted or unrelated session must use the original path.
+        }
+    }
+
+    private static void check(boolean result, String message) {
+        if (!result) {
+            throw new AssertionError(message);
+        }
+    }
+}

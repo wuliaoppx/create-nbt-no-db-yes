@@ -1,0 +1,33 @@
+package io.github.cartvault.forge.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+import org.spongepowered.asm.mixin.injection.callback.LocalCapture;
+
+import io.github.cartvault.forge.CartPayloads;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.BlockSource;
+import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.vehicle.AbstractMinecart;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.RailShape;
+
+@Mixin(targets = "com.simibubi.create.content.contraptions.mounted.MinecartContraptionItem$1")
+abstract class MinecartDispenserMixin {
+    @Inject(method = "execute", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/world/level/Level;addFreshEntity(Lnet/minecraft/world/entity/Entity;)Z"),
+        locals = LocalCapture.CAPTURE_FAILHARD, cancellable = true)
+    private void cartVault$dispenseFromVault(BlockSource source, ItemStack stack, CallbackInfoReturnable<ItemStack> callback,
+                                            Direction facing, Level world, double x, double y, double z, BlockPos rail,
+                                            BlockState state, RailShape shape, double offset, AbstractMinecart cart) {
+        if (CartPayloads.hasReference(stack) && world instanceof ServerLevel level) {
+            CartPayloads.place(level, stack, cart, facing);
+            callback.setReturnValue(stack);
+        }
+    }
+}

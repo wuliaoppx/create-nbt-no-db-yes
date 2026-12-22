@@ -1,0 +1,81 @@
+plugins {
+    id 'java'
+    id 'net.minecraftforge.gradle' version '7.0.42'
+    id 'net.minecraftforge.renamer' version '1.1.8'
+}
+
+group = 'io.github.cartvault'
+version = '0.2.0'
+base.archivesName = 'cart-vault-forge-1.20.1'
+
+def modId = 'cart_vault'
+def mixinConfig = 'cart_vault.forge.mixins.json'
+def mixinRefmap = 'cart_vault.forge.refmap.json'
+def verifyCartVault = providers.gradleProperty('verifyCartVault').isPresent()
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+sourceSets.main.java.srcDir('../common/src/main/java')
+if (verifyCartVault) {
+    sourceSets.main.java.srcDir('src/gameTest/java')
+    sourceSets.main.resources.srcDir('src/gameTest/resources')
+}
+
+minecraft {
+    mappings channel: 'official', version: '1.20.1'
+
+    runs {
+        register('server') {
+            workingDir = layout.buildDirectory.dir('serverRun')
+            args '--nogui'
+        }
+        register('gameTestServer') {
+            workingDir = layout.buildDirectory.dir('gameTestRun')
+            systemProperty 'forge.enabledGameTestNamespaces', modId
+        }
+    }
+}
+
+repositories {
+    minecraft.mavenizer(it)
+    maven fg.forgeMaven
+    maven fg.minecraftLibsMaven
+    mavenCentral()
+    exclusiveContent {
+        forRepository {
+            maven { url = 'https://api.modrinth.com/maven' }
+        }
+        filter { includeGroup 'maven.modrinth' }
+    }
+}
+
+dependencies {
+    implementation minecraft.dependency('net.minecraftforge:forge:1.20.1-47.4.32')
+    implementation renamer.dependency('maven.modrinth:create:8amzvn9x')
+    annotationProcessor 'org.spongepowered:mixin:0.8.7:processor'
+}
+
+renamer.mappings(minecraft.dependency.toSrg)
+renamer.enableMixinRefmaps {
+    config mixinConfig
+    refMap = mixinRefmap
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+tasks.named('jar', Jar) {
+    archiveClassifier = 'unobfuscated'
+    manifest.attributes('MixinConfigs': mixinConfig)
+    exclude 'io/github/cartvault/forge/CartVaultGameTest*.class', 'data/cart_vault/structures/game_test.nbt'
+    from('../LICENSE') { into 'META-INF' }
+}
+
+renamer.classes(tasks.named('jar', Jar)) {
+    archiveClassifier = ''
+    mappings renamer.mixin.generatedMappings
+}
+
+tasks.named('assemble') {
+    dependsOn 'renameJar'
+}

@@ -1,0 +1,90 @@
+plugins {
+    id 'java'
+}
+
+group = 'io.github.cartvault'
+version = mod_version
+
+base {
+    archivesName = "cart-vault-fabric-${minecraft_version}"
+}
+
+configurations {
+    minecraftServerBundle
+}
+
+repositories {
+    exclusiveContent {
+        forRepository {
+            ivy {
+                url = 'https://piston-data.mojang.com/v1/objects/'
+                patternLayout { artifact('[revision]/[artifact].[ext]') }
+                metadataSources { artifact() }
+            }
+        }
+        filter { includeModule('com.mojang', 'server') }
+    }
+    exclusiveContent {
+        forRepository {
+            maven { url = 'https://api.modrinth.com/maven' }
+        }
+        filter { includeModule('maven.modrinth', 'create-fly') }
+    }
+    maven { url = 'https://maven.fabricmc.net/' }
+}
+
+// Minecraft 26.1.2 ships with unobfuscated names. Compile against the official
+// server and the libraries it ships, using the same names at runtime.
+def serverLibraries = layout.buildDirectory.dir('minecraft-server-libraries')
+def extractMinecraftServer = tasks.register('extractMinecraftServer', Sync) {
+    from({ zipTree(configurations.minecraftServerBundle.singleFile) }) {
+        include 'META-INF/versions/**/*.jar', 'META-INF/libraries/**/*.jar'
+    }
+    into(serverLibraries)
+}
+
+dependencies {
+    minecraftServerBundle "com.mojang:server:${minecraft_server_sha1}@jar"
+    compileOnly files({ fileTree(serverLibraries.get()).matching { include '**/*.jar' } })
+        .builtBy(extractMinecraftServer)
+    compileOnly("net.fabricmc:sponge-mixin:${mixin_version}") { transitive = false }
+    compileOnly("io.github.llamalad7:mixinextras-fabric:${mixinextras_version}") { transitive = false }
+    compileOnly("maven.modrinth:create-fly:${create_fly_release}") { transitive = false }
+}
+
+sourceSets.main.java.srcDir('../common/src/main/java')
+
+sourceSets {
+    smoke {
+        java.srcDir('verification/src')
+        resources.srcDir('verification/resources')
+    }
+}
+
+configurations.smokeCompileOnly.extendsFrom(configurations.compileOnly)
+
+tasks.register('verificationJar', Jar) {
+    archiveBaseName = 'cart-vault-fabric-smoke'
+    from(sourceSets.smoke.output)
+}
+
+tasks.named('jar', Jar) {
+    from('../LICENSE') { into 'META-INF' }
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(25)
+}
+
+processResources {
+    def modMetadata = [
+        version: project.version,
+        minecraftVersion: minecraft_version,
+        loaderVersion: loader_version,
+        createVersion: create_fly_release.substring(minecraft_version.length() + 1)
+    ]
+    inputs.properties(modMetadata)
+    filesMatching('fabric.mod.json') {
+        expand(modMetadata)
+    }
+}
