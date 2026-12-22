@@ -35,7 +35,7 @@ abstract class MinecartContraptionItemMixin {
         CallbackInfoReturnable<InteractionResult> callback, @Local(ordinal = 1) ItemStack generatedStack) {
         if (player.level() instanceof ServerLevel level && !CartVault.store(level, generatedStack)) {
             player.sendOverlayMessage(Component.translatableWithFallback("cart_vault.pickup_failed",
-                "Cart Vault could not save the minecart contraption.").withStyle(ChatFormatting.RED));
+                "Create:NBT No! DB Yes! could not save the minecart contraption.").withStyle(ChatFormatting.RED));
             callback.setReturnValue(InteractionResult.FAIL);
         }
     }
@@ -49,7 +49,7 @@ abstract class MinecartContraptionItemMixin {
             Player player = context.getPlayer();
             if (player != null) {
                 player.sendOverlayMessage(Component.translatableWithFallback("cart_vault.placement_failed",
-                    "Cart Vault could not load the minecart contraption.").withStyle(ChatFormatting.RED));
+                    "Create:NBT No! DB Yes! could not load the minecart contraption.").withStyle(ChatFormatting.RED));
             }
             callback.setReturnValue(InteractionResult.FAIL);
         } else {

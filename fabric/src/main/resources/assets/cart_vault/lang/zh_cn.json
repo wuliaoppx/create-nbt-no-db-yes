@@ -1,4 +1,4 @@
 {
-  "cart_vault.pickup_failed": "Cart Vault 无法保存矿车构装体。",
-  "cart_vault.placement_failed": "Cart Vault 无法读取矿车构装体。"
+  "cart_vault.pickup_failed": "Create:NBT No！DB Yes！无法保存矿车构装体。",
+  "cart_vault.placement_failed": "Create:NBT No！DB Yes！无法读取矿车构装体。"
 }

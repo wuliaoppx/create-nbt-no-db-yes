@@ -44,7 +44,7 @@ public final class CartPayloads {
         UUID id;
         try {
             if (payload.sizeInBytes() > MAX_PAYLOAD_BYTES) {
-                throw new IOException("Minecart contraption exceeds the Cart Vault NBT budget");
+                throw new IOException("Minecart contraption exceeds the Create:NBT No! DB Yes! NBT budget");
             }
             id = store(level).write(stream -> NbtIo.writeCompressed(payload, stream));
         } catch (IOException | RuntimeException failure) {

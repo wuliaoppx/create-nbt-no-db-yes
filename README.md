@@ -1,6 +1,6 @@
-# Cart Vault · 矿车装配存储
+# Create:NBT No！DB Yes！· 矿车装配存储
 
-Cart Vault 是附属模组。用扳手拾取矿车装配后，物品只用 UUID 引用装配。UUID 本体占 16 字节，Forge 1.20.1 版放在物品的 `tag` 里，较新版本放在 `minecraft:custom_data` 组件里。原有的自定义名称等信息继续保留。完整装配数据另存为世界目录下 `data/cart_vault/` 里的 `.nbt` 文件，主世界、下界和末地共享该世界的记录。
+Create:NBT No！DB Yes！是 Create 附属模组。用扳手拾取矿车装配后，物品只用 UUID 引用装配。UUID 本体占 16 字节，Forge 1.20.1 版放在物品的 `tag` 里，较新版本放在 `minecraft:custom_data` 组件里。原有的自定义名称等信息继续保留。完整装配数据另存为世界目录下 `data/cart_vault/` 里的 `.nbt` 文件，主世界、下界和末地共享该世界的记录。
 
 | 加载器 | Minecraft | 前置模组 | Java |
 | --- | --- | --- | --- |
@@ -8,7 +8,7 @@ Cart Vault 是附属模组。用扳手拾取矿车装配后，物品只用 UUID 
 | NeoForge 21.1.268 | 1.21.1 | [Create 6.0.10](https://modrinth.com/mod/create/version/UjX6dr61) | 21 |
 | Fabric Loader 0.19.2 | 26.1.2 | [Create Fly 26.1.2-6.0.9-4](https://modrinth.com/mod/create-fly/version/wV5IQLKg) | 25 |
 
-把对应的 Cart Vault JAR 和前置模组放进 `mods`。单人游戏装在客户端。多人游戏建议服务端和客户端安装同一构建，存档读取与写入由服务端处理。
+把对应的 Create:NBT No！DB Yes！JAR 和前置模组放进 `mods`。单人游戏装在客户端。多人游戏建议服务端和客户端安装同一构建，存档读取与写入由服务端处理。
 
 ## 存档行为
 
@@ -42,6 +42,6 @@ Forge 和 NeoForge 提供 `gradlew.bat runGameTestServer -PverifyCartVault` 测�
 
 ## 许可证
 
-Cart Vault 的源码和文档采用 [MIT 许可证](LICENSE)。仓库中的 Gradle Wrapper 脚本和 JAR 依原有的 Apache License 2.0 分发，许可证文本随 Wrapper JAR 提供。Create 和 Create Fly 作为外部依赖，适用各自的许可证。
+Create:NBT No！DB Yes！的源码和文档采用 [MIT 许可证](LICENSE)。仓库中的 Gradle Wrapper 脚本和 JAR 依原有的 Apache License 2.0 分发，许可证文本随 Wrapper JAR 提供。Create 和 Create Fly 作为外部依赖，适用各自的许可证。
 
 设计参考精妙核心的 [MountedStorageData](https://github.com/P3pp3rF1y/SophisticatedCore/blob/1.21.x/src/main/java/net/p3pp3rf1y/sophisticatedcore/compat/create/MountedStorageData.java)。

@@ -89,7 +89,7 @@ public final class CartVaultGameTest {
         BlockPos absoluteRail = helper.absolutePos(rail);
         AbstractMinecart cart = AbstractMinecart.createMinecart(level, absoluteRail.getX() + 0.5, absoluteRail.getY(),
             absoluteRail.getZ() + 0.5, Type.RIDEABLE);
-        cart.setCustomName(Component.literal("Cart Vault test"));
+        cart.setCustomName(Component.literal("Create:NBT No！DB Yes！ test"));
         OrientedContraptionEntity assembly = OrientedContraptionEntity.create(level, new TestContraption(), Direction.NORTH);
         helper.assertTrue(level.addFreshEntity(cart), "Could not spawn initial minecart");
         helper.assertTrue(assembly.startRiding(cart), "Could not mount the fixture");
@@ -143,7 +143,7 @@ public final class CartVaultGameTest {
         AbstractMinecart deployed = carts(level, absoluteRail).get(0);
         helper.assertTrue(deployed.getFirstPassenger() instanceof OrientedContraptionEntity restored
             && restored.getContraption().getBlocks().get(BlockPos.ZERO).state().is(Blocks.OAK_PLANKS), "Blocks did not round-trip");
-        helper.assertTrue(deployed.getCustomName().getString().equals("Cart Vault test"), "Custom name was lost");
+        helper.assertTrue(deployed.getCustomName().getString().equals("Create:NBT No！DB Yes！ test"), "Custom name was lost");
         helper.assertTrue(use(player, legacy, absoluteRail) == InteractionResult.SUCCESS && legacy.isEmpty(),
             "Legacy inline item did not place");
 

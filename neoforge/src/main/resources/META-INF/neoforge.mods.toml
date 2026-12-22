@@ -5,7 +5,7 @@ license = "MIT"
 [[mods]]
 modId = "cart_vault"
 version = "0.2.0"
-displayName = "Cart Vault"
+displayName = "Create:NBT No！DB Yes！"
 description = "Stores Create minecart contraption payloads in the world save and references them by UUID."
 
 [[dependencies.cart_vault]]

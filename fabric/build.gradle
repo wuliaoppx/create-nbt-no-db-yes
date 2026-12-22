@@ -6,7 +6,7 @@ group = 'io.github.cartvault'
 version = mod_version
 
 base {
-    archivesName = "cart-vault-fabric-${minecraft_version}"
+    archivesName = "create-nbt-no-db-yes-fabric-${minecraft_version}"
 }
 
 configurations {
@@ -64,7 +64,7 @@ sourceSets {
 configurations.smokeCompileOnly.extendsFrom(configurations.compileOnly)
 
 tasks.register('verificationJar', Jar) {
-    archiveBaseName = 'cart-vault-fabric-smoke'
+    archiveBaseName = 'create-nbt-no-db-yes-fabric-smoke'
     from(sourceSets.smoke.output)
 }
 

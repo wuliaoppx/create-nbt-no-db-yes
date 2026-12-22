@@ -5,4 +5,4 @@ pluginManagement {
     }
 }
 
-rootProject.name = 'cart-vault-neoforge'
+rootProject.name = 'create-nbt-no-db-yes-neoforge'

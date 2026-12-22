@@ -7,7 +7,7 @@ group = 'io.github.cartvault'
 version = '0.2.0'
 
 base {
-    archivesName = 'cart-vault-neoforge-1.21.1'
+    archivesName = 'create-nbt-no-db-yes-neoforge-1.21.1'
 }
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)

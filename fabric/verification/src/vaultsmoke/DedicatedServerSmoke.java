@@ -75,7 +75,7 @@ public abstract class DedicatedServerSmoke {
         vaultSmoke$check(mounted.assemble(level, pos), "Create assembly");
         var cart = AbstractMinecart.createMinecart(level, 0.5, 110.15, 0.5, EntityType.MINECART,
             EntitySpawnReason.SPAWN_ITEM_USE, ItemStack.EMPTY, null);
-        cart.setCustomName(Component.literal("Vault smoke cart"));
+        cart.setCustomName(Component.literal("Create:NBT No！DB Yes！ smoke cart"));
         level.addFreshEntity(cart);
         var oriented = OrientedContraptionEntity.create(level, mounted, Direction.NORTH);
         vaultSmoke$check(oriented.startRiding(cart), "mount");
@@ -105,7 +105,7 @@ public abstract class DedicatedServerSmoke {
         }
         vaultSmoke$check(!stored.isEmpty(), "pickup delivers item");
         vaultSmoke$check(!stored.has(AllDataComponents.MINECRAFT_CONTRAPTION_DATA), "no inline data after pickup");
-        vaultSmoke$check(stored.getHoverName().getString().equals("Vault smoke cart"), "named pickup");
+        vaultSmoke$check(stored.getHoverName().getString().equals("Create:NBT No！DB Yes！ smoke cart"), "named pickup");
         var custom = stored.get(DataComponents.CUSTOM_DATA).copyTag();
         vaultSmoke$check(custom.getIntArray("cart_vault").orElseThrow().length == 4, "four-int UUID");
         UUID id = custom.read("cart_vault", UUIDUtil.CODEC).orElseThrow();

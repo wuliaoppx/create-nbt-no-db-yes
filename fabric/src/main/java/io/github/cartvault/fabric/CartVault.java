@@ -47,7 +47,7 @@ public final class CartVault {
         try {
             validatePayload(payload);
             if (payload.sizeInBytes() > MAX_PAYLOAD_BYTES) {
-                throw new IOException("Minecart contraption exceeds the Cart Vault NBT budget");
+                throw new IOException("Minecart contraption exceeds the Create:NBT No! DB Yes! NBT budget");
             }
             UUID id = store(level).write(stream -> NbtIo.writeCompressed(payload, stream));
             CustomData.update(DataComponents.CUSTOM_DATA, item, tag -> tag.store(REFERENCE_KEY, UUIDUtil.CODEC, id));
@@ -81,7 +81,7 @@ public final class CartVault {
                 id = data.read(REFERENCE_KEY, UUIDUtil.CODEC).orElse(null);
             }
             if (id == null) {
-                throw new IOException("Invalid Cart Vault UUID");
+                throw new IOException("Invalid Create:NBT No! DB Yes! UUID");
             }
             CompoundTag payload = store(level).read(id, CartVault::readPayload);
             var problems = new ProblemReporter.Collector();
