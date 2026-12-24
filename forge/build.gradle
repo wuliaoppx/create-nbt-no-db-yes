@@ -5,7 +5,7 @@ plugins {
 }
 
 group = 'io.github.cartvault'
-version = '0.2.0'
+version = '0.2.1'
 base.archivesName = 'create-nbt-no-db-yes-forge-1.20.1'
 
 def modId = 'cart_vault'
@@ -15,6 +15,7 @@ def verifyCartVault = providers.gradleProperty('verifyCartVault').isPresent()
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 sourceSets.main.java.srcDir('../common/src/main/java')
+apply from: '../common/verification.gradle'
 if (verifyCartVault) {
     sourceSets.main.java.srcDir('src/gameTest/java')
     sourceSets.main.resources.srcDir('src/gameTest/resources')
@@ -78,4 +79,18 @@ renamer.classes(tasks.named('jar', Jar)) {
 
 tasks.named('assemble') {
     dependsOn 'renameJar'
+}
+
+// Run the tests against production SRG names: Create's embedded Registrate
+// dependency is not remapped by the normal userdev launcher.
+if (verifyCartVault) {
+    def gameTestJar = tasks.register('gameTestJar', Jar) {
+        archiveClassifier = 'gametest-unobfuscated'
+        from sourceSets.main.output
+        include 'io/github/cartvault/forge/CartVaultGameTest*.class', 'data/cart_vault/structures/game_test.nbt'
+    }
+    renamer.classes(gameTestJar) {
+        archiveClassifier = 'gametest'
+        mappings renamer.mixin.generatedMappings
+    }
 }

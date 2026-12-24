@@ -11,7 +11,6 @@ import org.slf4j.Logger;
 
 import com.mojang.logging.LogUtils;
 import com.simibubi.create.AllDataComponents;
-import com.simibubi.create.content.contraptions.Contraption;
 import com.simibubi.create.content.contraptions.OrientedContraptionEntity;
 
 import io.github.cartvault.storage.CartStore;
@@ -20,10 +19,7 @@ import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
-import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.vehicle.AbstractMinecart;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.level.storage.LevelResource;
@@ -31,26 +27,28 @@ import net.minecraft.world.level.storage.LevelResource;
 public final class CartPayloads {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final String REFERENCE_KEY = "cart_vault";
-    private static final int MAX_PAYLOAD_BYTES = 512 * 1024 * 1024;
 
     private CartPayloads() {
     }
 
+    /** EMPTY is a pickup veto, never permission to hand out the original inline stack. */
     public static ItemStack externalize(ItemStack stack, OrientedContraptionEntity entity) {
         CompoundTag payload = stack.get(AllDataComponents.MINECRAFT_CONTRAPTION_DATA);
         if (payload == null || !(entity.level() instanceof ServerLevel level)) {
-            return stack;
+            return ItemStack.EMPTY;
         }
 
         UUID id;
         try {
-            if (payload.sizeInBytes() > MAX_PAYLOAD_BYTES) {
-                throw new IOException("Minecart contraption exceeds the Create:NBT No! DB Yes! NBT budget");
+            NbtBudget.check(payload);
+            if (Direction.valueOf(payload.getString("InitialOrientation")) != entity.getInitialOrientation()) {
+                throw new IOException("Minecart orientation changed while encoding");
             }
+            ContraptionChecks.decode(level, payload, entity.getContraption());
             id = store(level).write(stream -> NbtIo.writeCompressed(payload, stream));
         } catch (IOException | RuntimeException failure) {
             LOGGER.warn("Failed to store minecart contraption at {} in {}", entity.blockPosition(), level.dimension().location(), failure);
-            return stack;
+            return ItemStack.EMPTY;
         }
 
         CustomData.update(DataComponents.CUSTOM_DATA, stack, customData -> customData.putUUID(REFERENCE_KEY, id));
@@ -64,58 +62,35 @@ public final class CartPayloads {
             && !stack.has(AllDataComponents.MINECRAFT_CONTRAPTION_DATA);
     }
 
-    public static boolean place(ServerLevel level, ItemStack stack, AbstractMinecart cart, Direction facing) {
+    public static boolean hasPayload(ItemStack stack) {
+        return stack.has(AllDataComponents.MINECRAFT_CONTRAPTION_DATA) || hasReference(stack);
+    }
+
+    static UUID referenceId(ItemStack stack) throws IOException {
+        if (stack.has(AllDataComponents.MINECRAFT_CONTRAPTION_DATA)) {
+            return null;
+        }
         CompoundTag reference = stack.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY).copyTag();
         if (!reference.hasUUID(REFERENCE_KEY)) {
-            return false;
+            throw new IOException("Invalid minecart contraption reference");
         }
+        return reference.getUUID(REFERENCE_KEY);
+    }
 
-        UUID id = reference.getUUID(REFERENCE_KEY);
-        Contraption contraption;
-        Direction orientation;
-        try {
-            CompoundTag payload = store(level).read(id, CartPayloads::readPayload);
-            orientation = Direction.valueOf(payload.getString("InitialOrientation"));
-            contraption = Contraption.fromNBT(level, payload, false);
-            if (contraption.getBlocks().isEmpty()) {
-                throw new IOException("Minecart contraption contains no blocks");
-            }
-        } catch (IOException | RuntimeException failure) {
-            LOGGER.warn("Failed to restore minecart contraption {} in {}", id, level.dimension().location(), failure);
-            return false;
+    static CompoundTag load(ServerLevel level, ItemStack stack, UUID id) throws IOException {
+        if (id != null) {
+            return store(level).read(id, CartPayloads::readPayload);
         }
-
-        OrientedContraptionEntity assembly = facing == null
-            ? OrientedContraptionEntity.create(level, contraption, orientation)
-            : OrientedContraptionEntity.createAtYaw(level, contraption, orientation, facing.toYRot());
-        if (!level.addFreshEntity(cart)) {
-            return false;
-        }
-        if (!assembly.startRiding(cart)) {
-            cart.discard();
-            return false;
-        }
-        assembly.setPos(cart.getX(), cart.getY(), cart.getZ());
-        if (!level.addFreshEntity(assembly)) {
-            // Create disassembles living contraptions when they stop riding.
-            assembly.setRemoved(Entity.RemovalReason.DISCARDED);
-            cart.discard();
-            return false;
-        }
-        stack.shrink(1);
-        return true;
+        CompoundTag inline = stack.get(AllDataComponents.MINECRAFT_CONTRAPTION_DATA);
+        NbtBudget.check(inline);
+        return inline.copy(); // Create must not mutate the held item on a failed placement.
     }
 
     private static CompoundTag readPayload(InputStream stream) throws IOException {
         try (DataInputStream data = new DataInputStream(new BufferedInputStream(new GZIPInputStream(stream)))) {
-            CompoundTag payload = NbtIo.read(data, NbtAccounter.create(MAX_PAYLOAD_BYTES));
+            CompoundTag payload = NbtIo.read(data, NbtAccounter.create(NbtBudget.LIMIT));
             if (data.read() != -1) {
                 throw new IOException("Unexpected data after the minecart contraption");
-            }
-            CompoundTag blocks = payload.getCompound("Blocks");
-            if (!payload.contains("Type", Tag.TAG_STRING) || !payload.contains("Anchor", Tag.TAG_INT_ARRAY)
-                || blocks.getList("Palette", Tag.TAG_COMPOUND).isEmpty() || blocks.getList("BlockList", Tag.TAG_COMPOUND).isEmpty()) {
-                throw new IOException("Incomplete contraption payload");
             }
             return payload;
         }

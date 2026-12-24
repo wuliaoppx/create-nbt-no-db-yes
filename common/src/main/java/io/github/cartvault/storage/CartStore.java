@@ -1,7 +1,8 @@
 package io.github.cartvault.storage;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.FilterInputStream;
-import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -17,6 +18,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 public final class CartStore {
+    private static final int IO_BUFFER = 64 * 1024;
     private static final Map<Object, CartStore> SERVERS = new IdentityHashMap<>();
     private static final CartCache CACHE = new CartCache(
         Math.max(0, Integer.getInteger("cart_vault.cacheMiB", 10)) * 1024L * 1024L,
@@ -24,11 +26,15 @@ public final class CartStore {
 
     private final Path worldRoot;
     private final CartCache cache;
+    private final boolean syncDirectories;
+    private volatile boolean parentsSynced;
     boolean cacheClosed; // Guarded by the cache monitor.
 
     CartStore(Path worldRoot, CartCache cache) {
         this.worldRoot = worldRoot.toAbsolutePath().normalize();
         this.cache = cache;
+        // The Windows JDK cannot open directory handles with FileChannel.
+        syncDirectories = worldRoot.getFileSystem().supportedFileAttributeViews().contains("posix");
     }
 
     public static synchronized CartStore forServer(Object server, Path worldRoot) {
@@ -52,7 +58,16 @@ public final class CartStore {
 
     public UUID write(PayloadWriter writer) throws IOException {
         Path directory = worldRoot.resolve("data").resolve("cart_vault");
-        Files.createDirectories(directory);
+        if (!Files.isDirectory(directory)) {
+            parentsSynced = false;
+            Files.createDirectories(directory);
+        }
+        if (syncDirectories && !parentsSynced) {
+            // Persist the path to the store before it is used for the first time.
+            syncDirectory(directory.getParent());
+            syncDirectory(worldRoot);
+            parentsSynced = true;
+        }
 
         UUID id;
         Path entry;
@@ -61,29 +76,34 @@ public final class CartStore {
             entry = entryPath(id);
         } while (Files.exists(entry));
 
-        // Publish only complete entries. A failed publication leaves the upstream item intact.
+        // A failed publication must not return a UUID or evict committed cache entries.
         Path temporaryFile = Files.createTempFile(directory, id.toString(), ".tmp");
-        try (var capture = cache.new Capture(this)) {
-            try (OutputStream stream = Files.newOutputStream(temporaryFile)) {
-                writer.write(new FilterOutputStream(stream) {
-                    @Override
-                    public void write(int value) throws IOException {
-                        out.write(value);
-                        capture.append(value);
-                    }
-
-                    @Override
-                    public void write(byte[] bytes, int offset, int length) throws IOException {
-                        out.write(bytes, offset, length);
-                        capture.append(bytes, offset, length);
-                    }
-                });
-            }
+        try (var capture = cache.new Capture(this, false)) {
+            RecordOutput stream;
+            long length;
             try (FileChannel channel = FileChannel.open(temporaryFile, StandardOpenOption.WRITE)) {
+                stream = new RecordOutput(channel, capture);
+                writer.write(stream);
+                stream.flush();
+                length = channel.position();
                 channel.force(true);
             }
             Files.move(temporaryFile, entry, StandardCopyOption.ATOMIC_MOVE);
-            capture.publish(id, capture.length());
+            if (syncDirectories) {
+                // A file force alone does not persist a rename. On failure leave the
+                // complete, unreferenced file in place, but do not deliver its UUID.
+                syncDirectory(directory);
+            }
+            if (capture.length() == length) {
+                capture.publish(id, length);
+            } else if (cache.mightFit(length) && stream.hasCompleteBuffer(length)) {
+                // Under pressure a small write can still enter the LRU after the move,
+                // without opening the file again. Larger writes warm on a later read.
+                try (var committed = cache.new Capture(this, true)) {
+                    stream.copyTo(committed);
+                    committed.publish(id, length);
+                }
+            }
             return id;
         } catch (IOException | RuntimeException failure) {
             try {
@@ -92,6 +112,56 @@ public final class CartStore {
                 failure.addSuppressed(cleanupFailure);
             }
             throw failure;
+        }
+    }
+
+    private static void syncDirectory(Path directory) throws IOException {
+        try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
+            channel.force(true);
+        }
+    }
+
+    private static final class RecordOutput extends BufferedOutputStream {
+        private final CartCache.Capture capture;
+        private int lastBatch;
+
+        RecordOutput(FileChannel channel, CartCache.Capture capture) {
+            super(Channels.newOutputStream(channel), IO_BUFFER);
+            this.capture = capture;
+        }
+
+        @Override
+        public void write(int value) throws IOException {
+            super.write(value);
+            capture.append(value);
+        }
+
+        @Override
+        public void write(byte[] bytes, int offset, int length) throws IOException {
+            super.write(bytes, offset, length);
+            capture.append(bytes, offset, length);
+        }
+
+        @Override
+        public void flush() throws IOException {
+            if (count > 0) {
+                lastBatch = count;
+            }
+            super.flush();
+        }
+
+        @Override
+        public void close() throws IOException {
+            // NbtIo closes its compression stream. The caller still owns the channel for force().
+            flush();
+        }
+
+        boolean hasCompleteBuffer(long length) {
+            return length == lastBatch;
+        }
+
+        void copyTo(CartCache.Capture committed) {
+            committed.append(buf, 0, lastBatch);
         }
     }
 
@@ -109,14 +179,26 @@ public final class CartStore {
         }
 
         try (FileChannel file = FileChannel.open(entryPath(id), StandardOpenOption.READ)) {
-            InputStream stream = Channels.newInputStream(file);
             long length = file.size();
+            InputStream stream = new BufferedInputStream(Channels.newInputStream(file),
+                (int) Math.min(IO_BUFFER, Math.max(1, length)));
             if (!cache.mightFit(length)) {
                 return reader.read(stream);
             }
 
-            try (var capture = cache.new Capture(this)) {
+            try (var capture = cache.new Capture(this, true)) {
                 T result = reader.read(new FilterInputStream(stream) {
+                    @Override
+                    public boolean markSupported() {
+                        return false;
+                    }
+
+                    @Override
+                    public void reset() throws IOException {
+                        // Re-reading bytes would make the capture differ from the file.
+                        throw new IOException("mark/reset not supported");
+                    }
+
                     @Override
                     public int read() throws IOException {
                         int value = in.read();

@@ -8,6 +8,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import com.llamalad7.mixinextras.sugar.Local;
 
 import io.github.cartvault.neoforge.CartPayloads;
+import io.github.cartvault.neoforge.CartTransfer;
 import net.minecraft.core.Direction;
 import net.minecraft.core.dispenser.BlockSource;
 import net.minecraft.world.entity.vehicle.AbstractMinecart;
@@ -19,8 +20,8 @@ abstract class MinecartDispenserMixin {
         target = "Lnet/minecraft/server/level/ServerLevel;addFreshEntity(Lnet/minecraft/world/entity/Entity;)Z"), cancellable = true)
     private void cartVault$dispenseFromVault(BlockSource source, ItemStack stack, CallbackInfoReturnable<ItemStack> callback,
                                             @Local AbstractMinecart cart, @Local Direction facing) {
-        if (CartPayloads.hasReference(stack)) {
-            CartPayloads.place(source.level(), stack, cart, facing);
+        if (CartPayloads.hasPayload(stack)) {
+            CartTransfer.place(source.level(), stack, cart, facing, null);
             callback.setReturnValue(stack);
         }
     }

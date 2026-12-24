@@ -1,0 +1,24 @@
+// The storage suite is a standalone Java 17 program. Do not pull Minecraft,
+// a test framework or a platform launcher into its classpath.
+def compileStorage = tasks.register('compileStorageTests', JavaCompile) {
+    source fileTree('../common/src/main/java'), fileTree('../common/src/test/java')
+    classpath = files()
+    options.release = 17
+    options.encoding = 'UTF-8'
+    destinationDirectory = layout.buildDirectory.dir('storage-tests/classes')
+}
+
+def storageTest = tasks.register('storageTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs storage, cache, concurrency and wire-limit regressions.'
+    classpath = files(compileStorage.flatMap { it.destinationDirectory })
+    mainClass = 'io.github.cartvault.storage.CartStoreTest'
+    args layout.buildDirectory.get().asFile.absolutePath
+}
+
+tasks.named('check') { dependsOn storageTest }
+
+tasks.register('reportReleaseJar') {
+    def archiveName = "${base.archivesName.get()}-${project.version}.jar"
+    doLast { println "CART_VAULT_RELEASE=${archiveName}" }
+}

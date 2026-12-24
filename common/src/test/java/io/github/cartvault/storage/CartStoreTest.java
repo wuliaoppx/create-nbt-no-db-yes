@@ -26,8 +26,10 @@ public final class CartStoreTest {
         try {
             roundTripAndExpiry(sandbox.resolve("world"));
             capacityAndRollback(sandbox.resolve("capacity"));
+            admissionUnderPressure(sandbox.resolve("admission"));
+            stringLimits();
             concurrentClose(sandbox.resolve("concurrent"));
-            System.out.println("Passed: persistence, zero opens on warm reads, expiry, LRU, oversized streaming, rollback, and session isolation");
+            System.out.println("Passed: persistence, zero opens on warm reads, expiry, LRU, non-destructive admission, UTF limits, rollback, and session isolation");
         } finally {
             try (var paths = Files.walk(sandbox)) {
                 for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
@@ -125,6 +127,59 @@ public final class CartStoreTest {
         check(cache.allocatedBytes() == allocated, "The failed write leaked its capture");
         first.close();
         other.close();
+    }
+
+    private static void admissionUnderPressure(Path world) throws IOException {
+        CartCache cache = new CartCache(1024 * 1024, 1_000_000, () -> 0);
+        CartStore store = new CartStore(world, cache);
+        byte[] block = new byte[32 * 1024];
+        var ids = new UUID[16];
+        for (int i = 0; i < ids.length; i++) {
+            Arrays.fill(block, (byte) i);
+            ids[i] = store.write(stream -> stream.write(block));
+            Files.delete(record(world, ids[i])); // Only a cache hit can succeed below.
+        }
+        long initial = cache.allocatedBytes();
+        UUID big = store.write(stream -> {
+            for (int i = 0; i < 36; i++) {
+                stream.write(block);
+            }
+        });
+        check(Files.size(record(world, big)) == 36L * block.length, "Oversized write was incomplete");
+        check(cache.allocatedBytes() == initial, "Oversized write evicted the hot set");
+        try {
+            store.write(stream -> {
+                for (int i = 0; i < 24; i++) {
+                    stream.write(block);
+                }
+                throw new IOException("abort after streaming");
+            });
+            throw new AssertionError("An aborted capture was published");
+        } catch (IOException expected) {
+            check("abort after streaming".equals(expected.getMessage()), "Unexpected I/O failure");
+        }
+        check(cache.allocatedBytes() == initial, "Aborted write evicted the hot set");
+        for (int i = 0; i < ids.length; i++) {
+            check(store.read(ids[i], InputStream::read) == i, "Hot entry lost or changed");
+        }
+        store.close();
+        check(cache.allocatedBytes() == 0, "Admission leaked cache space");
+    }
+
+    private static void stringLimits() throws IOException {
+        for (String unit : List.of("a", "\0", "\u07ff", "\u0800", "木", "\ud83d\ude82")) {
+            var buffer = new java.io.ByteArrayOutputStream();
+            new java.io.DataOutputStream(buffer).writeUTF(unit);
+            int width = buffer.size() - 2;
+            String exact = unit.repeat(65535 / width) + "a".repeat(65535 % width);
+            NbtLimits.checkString(exact);
+            try {
+                NbtLimits.checkString(exact + "x");
+                throw new AssertionError("Oversized NBT string accepted");
+            } catch (IOException expected) {
+                check(expected.getMessage().contains("65535"), "Unclear UTF error");
+            }
+        }
     }
 
     private static void concurrentClose(Path world) throws Exception {

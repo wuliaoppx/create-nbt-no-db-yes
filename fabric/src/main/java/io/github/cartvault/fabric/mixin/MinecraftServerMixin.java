@@ -11,7 +11,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(value = MinecraftServer.class, remap = false)
 abstract class MinecraftServerMixin {
-    @Inject(method = "tickServer", at = @At("TAIL"))
+    @Inject(method = "tickServer", at = @At("HEAD"))
     private void cartVault$expireIdleEntries(BooleanSupplier hasTimeLeft, CallbackInfo callback) {
         CartStore.expireIdleEntries();
     }

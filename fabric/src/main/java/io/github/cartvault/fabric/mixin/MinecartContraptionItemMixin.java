@@ -2,26 +2,26 @@ package io.github.cartvault.fabric.mixin;
 
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Cancellable;
 import com.llamalad7.mixinextras.sugar.Local;
-import com.llamalad7.mixinextras.sugar.Share;
-import com.llamalad7.mixinextras.sugar.ref.LocalRef;
-import com.zurrtum.create.content.contraptions.Contraption;
+import com.zurrtum.create.content.contraptions.OrientedContraptionEntity;
 import com.zurrtum.create.content.contraptions.mounted.MinecartContraptionItem;
+import io.github.cartvault.fabric.CartPlacement;
 import io.github.cartvault.fabric.CartVault;
 import net.minecraft.ChatFormatting;
-import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.vehicle.minecart.AbstractMinecart;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.UseOnContext;
-import net.minecraft.world.level.Level;
-import net.minecraft.world.level.storage.ValueInput;
-import org.jspecify.annotations.Nullable;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -30,47 +30,79 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(value = MinecartContraptionItem.class, remap = false)
 abstract class MinecartContraptionItemMixin {
     @Inject(method = "wrenchCanBeUsedToPickUpMinecartContraptions", cancellable = true,
-        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/item/ItemStack;isEmpty()Z"))
-    private static void cartVault$storeBeforePickup(Player player, InteractionHand hand, Entity entity,
-        CallbackInfoReturnable<InteractionResult> callback, @Local(ordinal = 1) ItemStack generatedStack) {
-        if (player.level() instanceof ServerLevel level && !CartVault.store(level, generatedStack)) {
-            player.sendOverlayMessage(Component.translatableWithFallback("cart_vault.pickup_failed",
-                "Create:NBT No! DB Yes! could not save the minecart contraption.").withStyle(ChatFormatting.RED));
+        at = @At(value = "INVOKE", target =
+            "Lcom/zurrtum/create/content/contraptions/Contraption;stop(Lnet/minecraft/world/level/Level;)V"))
+    private static void cartVault$requireSpace(Player player, InteractionHand hand, Entity entity,
+        CallbackInfoReturnable<InteractionResult> callback) {
+        if (player.getInventory().getFreeSlot() < 0) {
+            player.sendOverlayMessage(Component.translatableWithFallback("cart_vault.inventory_full",
+                "Free an inventory slot before picking up the minecart contraption.").withStyle(ChatFormatting.RED));
             callback.setReturnValue(InteractionResult.FAIL);
         }
+    }
+
+    @WrapOperation(method = "wrenchCanBeUsedToPickUpMinecartContraptions", at = @At(value = "INVOKE", target =
+        "Lcom/zurrtum/create/content/contraptions/mounted/MinecartContraptionItem;create(Lnet/minecraft/world/entity/EntityType;Lcom/zurrtum/create/content/contraptions/OrientedContraptionEntity;)Lnet/minecraft/world/item/ItemStack;"))
+    private static ItemStack cartVault$storeBeforePickup(EntityType<?> type, OrientedContraptionEntity entity,
+        Operation<ItemStack> original, @Local(argsOnly = true) Player player,
+        @Cancellable CallbackInfoReturnable<InteractionResult> callback) {
+        ItemStack item = CartVault.capture((ServerLevel) player.level(), entity, () -> original.call(type, entity));
+        if (item.isEmpty()) {
+            player.sendOverlayMessage(Component.translatableWithFallback("cart_vault.pickup_failed",
+                "Could not save the full minecart contraption. Check the server log.").withStyle(ChatFormatting.RED));
+            callback.setReturnValue(InteractionResult.FAIL);
+        }
+        return item;
+    }
+
+    @Inject(method = "create", at = @At(value = "INVOKE", target =
+        "Lnet/minecraft/world/level/storage/TagValueOutput;buildResult()Lnet/minecraft/nbt/CompoundTag;"))
+    private static void cartVault$checkEncoding(EntityType<?> type, OrientedContraptionEntity entity,
+        CallbackInfoReturnable<ItemStack> callback, @Local ProblemReporter.ScopedCollector problems) {
+        CartVault.checkPickupOutput(entity, problems);
+    }
+
+    @WrapOperation(method = "wrenchCanBeUsedToPickUpMinecartContraptions", at = @At(value = "INVOKE", target =
+        "Lnet/minecraft/world/entity/player/Inventory;placeItemBackInInventory(Lnet/minecraft/world/item/ItemStack;)V"))
+    private static void cartVault$confirmDelivery(Inventory inventory, ItemStack item, Operation<Void> original,
+        @Local(argsOnly = true) Player player, @Cancellable CallbackInfoReturnable<InteractionResult> callback) {
+        // Recheck after actor/advancement callbacks. The new UUID cannot merge with an existing stack.
+        int slot = inventory.getFreeSlot();
+        if (slot >= 0) {
+            original.call(inventory, item.copy());
+            if (ItemStack.matches(item, inventory.getItem(slot))) {
+                return;
+            }
+        }
+        player.sendOverlayMessage(Component.translatableWithFallback("cart_vault.delivery_failed",
+            "Could not deliver the minecart contraption to your inventory.").withStyle(ChatFormatting.RED));
+        callback.setReturnValue(InteractionResult.FAIL);
     }
 
     @Inject(method = "useOn", cancellable = true, at = @At(value = "INVOKE", target =
-        "Lnet/minecraft/world/entity/vehicle/minecart/AbstractMinecart;createMinecart(Lnet/minecraft/world/level/Level;DDDLnet/minecraft/world/entity/EntityType;Lnet/minecraft/world/entity/EntitySpawnReason;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/player/Player;)Lnet/minecraft/world/entity/vehicle/minecart/AbstractMinecart;"))
-    private void cartVault$resolveBeforePlacement(UseOnContext context,
-        CallbackInfoReturnable<InteractionResult> callback, @Share("placement") LocalRef<CartVault.Placement> placement) {
-        var prepared = CartVault.forPlacement((ServerLevel) context.getLevel(), context.getItemInHand());
-        if (prepared == null) {
-            Player player = context.getPlayer();
-            if (player != null) {
-                player.sendOverlayMessage(Component.translatableWithFallback("cart_vault.placement_failed",
-                    "Create:NBT No! DB Yes! could not load the minecart contraption.").withStyle(ChatFormatting.RED));
-            }
-            callback.setReturnValue(InteractionResult.FAIL);
-        } else {
-            placement.set(prepared);
+        "Lnet/minecraft/world/level/Level;addFreshEntity(Lnet/minecraft/world/entity/Entity;)Z"))
+    private void cartVault$place(UseOnContext context, CallbackInfoReturnable<InteractionResult> callback,
+        @Local AbstractMinecart cart) {
+        Player player = context.getPlayer();
+        CartPlacement result = CartPlacement.place((ServerLevel) context.getLevel(), context.getItemInHand(), cart,
+            player == null ? null : player.getDirection());
+        if (result == CartPlacement.UNMANAGED) {
+            return;
         }
-    }
-
-    @WrapOperation(method = "useOn", at = @At(value = "INVOKE", target =
-        "Lcom/zurrtum/create/content/contraptions/mounted/MinecartContraptionItem;addContraptionToMinecart(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/vehicle/minecart/AbstractMinecart;Lnet/minecraft/core/Direction;)V"))
-    private void cartVault$attach(Level level, ItemStack stack, AbstractMinecart cart, @Nullable Direction facing,
-        Operation<Void> original, @Share("placement") LocalRef<CartVault.Placement> placement) {
-        var prepared = placement.get();
-        prepared.attach(() -> original.call(level, prepared.item(), cart, facing));
-    }
-
-    @WrapOperation(method = "addContraptionToMinecart", at = @At(value = "INVOKE", target =
-        "Lcom/zurrtum/create/content/contraptions/Contraption;fromData(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/storage/ValueInput;Z)Lcom/zurrtum/create/content/contraptions/Contraption;"))
-    private static Contraption cartVault$reuseDecodedContraption(Level level, ValueInput data, boolean spawnData,
-        Operation<Contraption> original, @Local(argsOnly = true) ItemStack stack) {
-        Contraption decoded = CartVault.decodedFor(stack);
-        return decoded != null ? decoded : original.call(level, data, spawnData);
+        if (result == CartPlacement.SUCCESS) {
+            callback.setReturnValue(InteractionResult.SUCCESS);
+            return;
+        }
+        if (player != null) {
+            player.sendOverlayMessage(result.failureMessage().copy().withStyle(ChatFormatting.RED));
+            if (player instanceof ServerPlayer serverPlayer && serverPlayer.connection != null) {
+                // Unmodified Create Fly clients predict shrink even if the server rejected placement.
+                Inventory inventory = player.getInventory();
+                int slot = context.getHand() == InteractionHand.OFF_HAND ? Inventory.SLOT_OFFHAND : inventory.getSelectedSlot();
+                serverPlayer.connection.send(inventory.createInventoryUpdatePacket(slot));
+            }
+        }
+        callback.setReturnValue(InteractionResult.FAIL);
     }
 
     @Inject(method = "useOn", cancellable = true, at = @At(value = "INVOKE",

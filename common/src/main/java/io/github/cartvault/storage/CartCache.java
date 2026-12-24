@@ -88,16 +88,18 @@ final class CartCache {
         return allocatedBytes;
     }
 
-    private boolean reserve(CartStore store, long weight) {
+    private boolean reserve(CartStore store, long weight, boolean evict) {
         if (store.cacheClosed || weight > budget) {
             return false;
         }
         discardExpired(clock.getAsLong());
-        var iterator = entries.values().iterator();
-        while (weight > budget - allocatedBytes && iterator.hasNext()) {
-            Payload eldest = iterator.next();
-            if (eldest.references == 1) {
-                remove(iterator, eldest);
+        if (evict && weight > budget - allocatedBytes) {
+            var iterator = entries.values().iterator();
+            while (weight > budget - allocatedBytes && iterator.hasNext()) {
+                Payload eldest = iterator.next();
+                if (eldest.references == 1) {
+                    remove(iterator, eldest);
+                }
             }
         }
         if (weight > budget - allocatedBytes) {
@@ -125,11 +127,15 @@ final class CartCache {
 
     final class Capture implements AutoCloseable {
         private final CartStore store;
+        private final boolean evict;
         private Payload payload;
         private boolean discarded;
 
-        Capture(CartStore store) {
+        // Unknown-length writes may use free space, never displace committed records.
+        // Only a known-size disk read or a complete published buffer may replace LRU data.
+        Capture(CartStore store, boolean evict) {
             this.store = store;
+            this.evict = evict;
         }
 
         void append(int value) {
@@ -181,7 +187,7 @@ final class CartCache {
             }
             synchronized (CartCache.this) {
                 int weight = BLOCK_WEIGHT + (payload == null ? ENTRY_WEIGHT : 0);
-                if ((payload != null && payload.weight + weight > budget) || !reserve(store, weight)) {
+                if ((payload != null && payload.weight + weight > budget) || !reserve(store, weight, evict)) {
                     close();
                     return false;
                 }

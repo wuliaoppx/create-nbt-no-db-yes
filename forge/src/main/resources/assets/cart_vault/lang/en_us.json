@@ -1,3 +1,10 @@
 {
-  "cart_vault.missing_payload": "Create:NBT No! DB Yes! could not load this minecart contraption from the world save."
+  "cart_vault.inventory_full": "Free an inventory slot before picking up this minecart contraption.",
+  "cart_vault.pickup_failed": "Could not safely save this contraption. The minecart was not picked up.",
+  "cart_vault.delivery_failed": "Could not deliver the contraption item. The minecart was not picked up.",
+  "cart_vault.missing_payload": "Could not read this contraption from the world save. The item was kept.",
+  "cart_vault.invalid_payload": "Contraption data is incomplete or incompatible. The item was kept. Check the server log.",
+  "cart_vault.cart_rejected": "The minecart could not be spawned. The item was kept.",
+  "cart_vault.mount_rejected": "The contraption could not mount the minecart. The item was kept.",
+  "cart_vault.assembly_rejected": "The contraption could not be spawned. The item was kept."
 }

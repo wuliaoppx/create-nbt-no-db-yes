@@ -1,3 +1,10 @@
 {
-  "cart_vault.missing_payload": "Create:NBT No！DB Yes！无法从当前世界存档读取这辆矿车的装配数据。"
+  "cart_vault.inventory_full": "背包已满，请腾出一格后再拾取矿车装配。",
+  "cart_vault.pickup_failed": "无法安全保存装配数据，矿车未被拾取。",
+  "cart_vault.delivery_failed": "无法将装配物品放入背包，矿车未被拾取。",
+  "cart_vault.missing_payload": "无法从当前世界存档读取装配数据，已保留物品。",
+  "cart_vault.invalid_payload": "装配数据不完整或不兼容，已保留物品。请检查服务端日志。",
+  "cart_vault.cart_rejected": "矿车生成失败，已保留物品。",
+  "cart_vault.mount_rejected": "装配无法挂接到矿车，已保留物品。",
+  "cart_vault.assembly_rejected": "装配实体生成失败，已保留物品。"
 }

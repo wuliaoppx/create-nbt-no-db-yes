@@ -53,11 +53,13 @@ dependencies {
 }
 
 sourceSets.main.java.srcDir('../common/src/main/java')
+apply from: '../common/verification.gradle'
 
 sourceSets {
     smoke {
         java.srcDir('verification/src')
         resources.srcDir('verification/resources')
+        compileClasspath += sourceSets.main.output
     }
 }
 

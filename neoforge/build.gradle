@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'io.github.cartvault'
-version = '0.2.0'
+version = '0.2.1'
 
 base {
     archivesName = 'create-nbt-no-db-yes-neoforge-1.21.1'
@@ -12,6 +12,7 @@ base {
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 sourceSets.main.java.srcDir('../common/src/main/java')
+apply from: '../common/verification.gradle'
 if (providers.gradleProperty('verifyCartVault').isPresent()) {
     sourceSets.main.java.srcDir('src/gameTest/java')
     sourceSets.main.resources.srcDir('src/gameTest/resources')
@@ -39,7 +40,7 @@ neoForge {
         }
         gameTestServer {
             type = 'gameTestServer'
-            gameDirectory = project.file('build/gameTestRun')
+            gameDirectory = project.file(providers.gradleProperty('testGameDirectory').getOrElse('build/gameTestRun'))
             systemProperty 'neoforge.enabledGameTestNamespaces', 'cart_vault'
         }
     }

@@ -1,4 +1,9 @@
 {
-  "cart_vault.pickup_failed": "Create:NBT No！DB Yes！无法保存矿车构装体。",
-  "cart_vault.placement_failed": "Create:NBT No！DB Yes！无法读取矿车构装体。"
+  "cart_vault.inventory_full": "请先腾出一个背包空位，再拾取矿车构装体。",
+  "cart_vault.pickup_failed": "无法完整保存矿车构装体，请检查服务端日志。",
+  "cart_vault.delivery_failed": "无法将矿车构装体放入背包，已取消拾取。",
+  "cart_vault.record_missing": "找不到矿车构装体记录，请检查世界备份。",
+  "cart_vault.placement_failed": "无法完整读取矿车构装体，请检查服务端日志。",
+  "cart_vault.mount_failed": "构装体无法挂接到矿车上。",
+  "cart_vault.spawn_failed": "矿车构装体无法加入世界。"
 }

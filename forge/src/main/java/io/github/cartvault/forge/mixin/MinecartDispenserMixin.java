@@ -7,6 +7,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import org.spongepowered.asm.mixin.injection.callback.LocalCapture;
 
 import io.github.cartvault.forge.CartPayloads;
+import io.github.cartvault.forge.CartTransfer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.BlockSource;
 import net.minecraft.core.Direction;
@@ -25,8 +26,8 @@ abstract class MinecartDispenserMixin {
     private void cartVault$dispenseFromVault(BlockSource source, ItemStack stack, CallbackInfoReturnable<ItemStack> callback,
                                             Direction facing, Level world, double x, double y, double z, BlockPos rail,
                                             BlockState state, RailShape shape, double offset, AbstractMinecart cart) {
-        if (CartPayloads.hasReference(stack) && world instanceof ServerLevel level) {
-            CartPayloads.place(level, stack, cart, facing);
+        if (CartPayloads.hasPayload(stack) && world instanceof ServerLevel level) {
+            CartTransfer.place(level, stack, cart, facing, null);
             callback.setReturnValue(stack);
         }
     }
