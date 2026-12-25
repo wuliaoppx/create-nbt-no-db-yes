@@ -3,6 +3,19 @@
   "minVersion": "0.8",
   "package": "io.github.cartvault.neoforge.mixin",
   "compatibilityLevel": "JAVA_21",
-  "mixins": ["MinecartContraptionItemMixin", "MinecartDispenserMixin"],
+  "mixins": [
+    "MinecartContraptionItemMixin",
+    "MinecartDispenserMixin",
+    "UnsafeMinecartRemovalMixin",
+    "UnsafeVehicleDestroyMixin",
+    "ProvisionalAssemblyMixin",
+    "CartAssemblerMixin",
+    "MountedPassengerMixin",
+    "MultiblockAccessor",
+    "MechanicalCrafterRecipeMixin",
+    "FurnaceFuelAccessor",
+    "RotatedTankMixin",
+    "PortableFluidInterfaceMixin"
+  ],
   "injectors": { "defaultRequire": 1 }
 }

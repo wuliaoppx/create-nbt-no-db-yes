@@ -5,6 +5,17 @@
   "mixins": [
     "MinecartContraptionItemMixin",
     "MinecartDispenserBehaviorMixin",
+    "ProvisionalAssemblyMixin",
+    "CartAssemblerMixin",
+    "MountedPassengerMixin",
+    "MultiblockAccessor",
+    "DeployerMovingInteractionMixin",
+    "PortableInterfaceMixin",
+    "UnsafeMinecartRemovalMixin",
+    "UnsafeMinecartDamageMixin",
+    "FurnaceFuelAccessor",
+    "RotatedTankMixin",
+    "DeployerHeldItemMixin",
     "MinecraftServerMixin"
   ],
   "injectors": {

@@ -4,17 +4,23 @@ import com.zurrtum.create.AllBlocks;
 import com.zurrtum.create.AllDataComponents;
 import com.zurrtum.create.AllItems;
 import com.zurrtum.create.content.contraptions.OrientedContraptionEntity;
+import com.zurrtum.create.content.contraptions.StructureTransform;
+import com.zurrtum.create.content.contraptions.actors.contraptionControls.ContraptionControlsMovingInteraction;
+import com.zurrtum.create.content.contraptions.glue.SuperGlueEntity;
 import com.zurrtum.create.content.contraptions.mounted.MinecartContraptionItem;
 import com.zurrtum.create.content.contraptions.mounted.MountedContraption;
 import com.zurrtum.create.content.fluids.tank.FluidTankBlockEntity;
 import com.zurrtum.create.content.fluids.tank.storage.FluidTankMountedStorage;
 import com.zurrtum.create.content.kinetics.deployer.DeployerPlayer;
 import com.zurrtum.create.infrastructure.fluids.FluidStack;
+import io.github.cartvault.fabric.mixin.FurnaceFuelAccessor;
 import io.github.cartvault.storage.CartStore;
+import io.github.cartvault.fabric.LandingChecks;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.level.ServerLevel;
@@ -26,6 +32,7 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.vehicle.minecart.AbstractMinecart;
+import net.minecraft.world.entity.vehicle.minecart.MinecartChest;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.CustomData;
@@ -37,6 +44,7 @@ import net.minecraft.world.level.block.DispenserBlock;
 import net.minecraft.world.level.block.entity.BarrelBlockEntity;
 import net.minecraft.world.level.block.entity.DispenserBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.AABB;
@@ -46,21 +54,26 @@ import vaultprobe.FailureGate.Point;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 import static net.minecraft.world.InteractionHand.MAIN_HAND;
+import static net.minecraft.world.InteractionHand.OFF_HAND;
 
 /** Destructive dedicated-server checks. Run once, in a disposable new world only. */
 public final class SmokeChecks {
     private enum Route { HAND, DISPENSER }
 
     private static final String CART_NAME = "Create:NBT No！DB Yes！ smoke cart";
-    private static final BlockPos BASE = new BlockPos(4, 300, 6);
-    private static final BlockPos RAIL = BASE.east(5);
-    private static final BlockPos CARGO = BlockPos.ZERO.above();
+    static final BlockPos BASE = new BlockPos(4, 300, 6);
+    static final BlockPos RAIL = BASE.east(5);
+    static final BlockPos CARGO = BlockPos.ZERO.above();
     private static final int WATER = 4000;
     private static DedicatedServer prepared;
 
@@ -124,7 +137,7 @@ public final class SmokeChecks {
             Files.delete(folder);
         }
 
-        var stored = pickup(stone);
+        var stored = pickup(stone, "stone");
         Path record = folder.resolve(id(stored) + ".nbt");
         check(Files.size(record) > 20, "world sidecar gzip exists");
         Path moved = folder.resolve(id(stored) + ".held-for-cache-test");
@@ -160,30 +173,380 @@ public final class SmokeChecks {
         refusedPickup(barrel, true);
         checkBarrel(inventory);
         backpack.setItem(Inventory.INVENTORY_SIZE - 1, ItemStack.EMPTY);
-        var barrelRef = pickup(barrel);
+        var barrelRef = pickup(barrel, "barrel");
         CartStore.closeServer(level.getServer());
         place(Route.HAND, barrelRef, Blocks.BARREL, null, "cold barrel, 17 named diamonds through disassembly");
 
         var tank = assemble(AllBlocks.FLUID_TANK);
-        var tankRef = pickup(tank);
+        var tankRef = pickup(tank, "tank");
         CartStore.closeServer(level.getServer());
         place(Route.DISPENSER, tankRef, AllBlocks.FLUID_TANK, null, "cold tank, " + WATER + " water");
 
-        new PayloadChecks(this, level, folder).verify(stored, barrelRef, tankRef, inline);
+        var payloads = new PayloadChecks(this, level, folder);
+        payloads.verify(stored, barrelRef, tankRef, inline);
+        rollbackCargo(barrelRef);
+        specialBases();
+        disabledDeployer(false);
+        disabledDeployer(true);
+        replayOldDeployer();
+        new ActorChecks(this, level, payloads).verify();
+        new InventoryChecks(this, level, payloads).verify();
+        new ItemRegressionChecks(this, level, player, folder).verify();
+        new NestedItemChecks(this, level).verify();
+        new TankChecks(this, level, payloads).verify();
+        heightRetry(true, "height-uuid-retry");
+        heightRetry(false, "height-direct-retry");
+        unsafeHeightPickup();
+        bearingChild();
     }
 
-    private Cart assemble(Block cargo) throws Exception {
+    private void disabledDeployer(boolean loaded) throws Exception {
+        level.setBlockAndUpdate(BASE.above(), AllBlocks.DEPLOYER.defaultBlockState());
+        level.setBlockAndUpdate(BASE.above().east(), AllBlocks.CONTRAPTION_CONTROLS.defaultBlockState());
+        check(level.addFreshEntity(new SuperGlueEntity(level, SuperGlueEntity.span(BASE.above(), BASE.above().east()))),
+            "glue for deployer control");
+        var fixture = mountExisting(EntityType.MINECART);
+        var ctx = fixture.assembly().getContraption().getActorAt(CARGO).getRight();
+        var click = new ContraptionControlsMovingInteraction();
+        check(!ctx.disabled && click.handlePlayerInteraction(player, MAIN_HAND, CARGO.east(), fixture.assembly())
+            && ctx.disabled, "controller actually disabled the deployer");
+        var fake = ((DeployerPlayer) ctx.temporaryData).cast();
+        if (loaded) {
+            fake.setItemInHand(MAIN_HAND, diamonds());
+            fake.getInventory().setItem(7, new ItemStack(Items.IRON_INGOT, 3));
+        }
+        var ref = capture(fixture);
+        var raw = net.minecraft.nbt.NbtIo.readCompressed(folder.resolve(id(ref) + ".nbt"),
+            net.minecraft.nbt.NbtAccounter.create(5000000));
+        var block = raw.getCompound("Blocks").orElseThrow().getList("BlockList").orElseThrow().stream()
+            .map(CompoundTag.class::cast).filter(b -> b.getLong("Pos").orElseThrow() == CARGO.asLong())
+            .findFirst().orElseThrow().getCompound("Data").orElseThrow();
+        var expected = block.getCompound("Inventory").orElseThrow();
+        check(expected.getList("Inventory").orElseThrow().size() == (loaded ? 2 : 0), "stopped inventory on disk");
+        var inline = AllItems.MINECART_CONTRAPTION.getDefaultInstance();
+        inline.set(AllDataComponents.MINECRAFT_CONTRAPTION_DATA, raw.copy());
+        for (var input : List.of(ref, inline)) {
+            restore(input, Direction.NORTH, "disabled-deployer loaded=" + loaded + " inline=" + (input == inline), cart -> {
+                var actor = cart.assembly().getContraption().getActorAt(CARGO).getRight();
+                var holder = ((DeployerPlayer) actor.temporaryData).cast();
+                check(actor.disabled && ItemStack.matches(loaded ? diamonds() : ItemStack.EMPTY, holder.getMainHandItem())
+                    && ItemStack.matches(loaded ? new ItemStack(Items.IRON_INGOT, 3) : ItemStack.EMPTY,
+                    holder.getInventory().getItem(7)), "restored deployer slots");
+                cart.assembly().disassemble();
+                var saved = level.getBlockEntity(RAIL.above()).saveWithFullMetadata(level.registryAccess());
+                check(expected.equals(saved.get("Inventory")), "unpacked deployer inventory");
+                level.getEntitiesOfClass(SuperGlueEntity.class, new AABB(RAIL).inflate(2)).forEach(SuperGlueEntity::discard);
+                for (var pos : List.of(RAIL.above(), RAIL.above().east())) {
+                    level.removeBlockEntity(pos);
+                    level.setBlockAndUpdate(pos, Blocks.AIR.defaultBlockState());
+                }
+            });
+        }
+    }
+
+    private void replayOldDeployer() throws Exception {
+        String handoff = System.getenv("CART_VAULT_HANDOFF");
+        if (handoff == null) return; // Optional real cross-version fixture, not needed by normal CI.
+        var dir = Path.of(handoff);
+        var ops = level.registryAccess().createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE);
+        var tag = net.minecraft.nbt.NbtIo.readCompressed(dir.resolve("item.bin"), net.minecraft.nbt.NbtAccounter.create(5000000));
+        var reference = ItemStack.CODEC.parse(ops, tag).getOrThrow();
+        var file = id(reference) + ".nbt";
+        var path = Files.copy(dir.resolve(file), folder.resolve(file));
+        var original = Files.readAllBytes(path);
+        rejectBoth(reference, "old-empty-inventory-with-stale-hand");
+        check(java.util.Arrays.equals(original, Files.readAllBytes(path)), "never rewrite conflicting records");
+    }
+
+    private void checkTower(Cart pair) {
+        pair.checkMounted(level);
+        var c = pair.assembly().getContraption();
+        var cargo = c.getStorage().getAllItemStorages().get(BlockPos.ZERO.above(4));
+        check(c.getBlocks().size() == 5 && cargo != null && cargo.countItem(Items.IRON_INGOT) == 17,
+            "expected a loaded barrel exactly four blocks above the anchor");
+    }
+
+    private void moveTower(Cart pair, BlockPos target) {
+        pair.cart().setPos(target.getX() + .5, target.getY() + .15, target.getZ() + .5);
+        pair.assembly().setPos(pair.cart().position());
+    }
+
+    private void heightRetry(boolean uuid, String label) throws Exception {
+        var before = snapshot();
+        for (int y = 1; y <= 3; y++) level.setBlockAndUpdate(BASE.above(y), Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(BASE.above(4), Blocks.BARREL.defaultBlockState());
+        ((BarrelBlockEntity) level.getBlockEntity(BASE.above(4))).setItem(0, new ItemStack(Items.IRON_INGOT, 17));
+        check(level.addFreshEntity(new SuperGlueEntity(level, SuperGlueEntity.span(BASE.above(), BASE.above(4)))),
+            label + ": glue");
+        var pair = mountExisting(EntityType.MINECART);
+        checkTower(pair);
+        // getMaxY() is inclusive. Use separate columns in the forced chunk so a partial placement is visible.
+        var high = new BlockPos(RAIL.getX(), level.getMaxY() - 3, RAIL.getZ());
+        var low = high.east(2).below();
+        check(level.isOutsideBuildHeight(high.above(4)) && !level.isOutsideBuildHeight(low.above(4)),
+            label + ": not straddling the build limit");
+        for (var rail : List.of(high, low)) {
+            level.setBlockAndUpdate(rail.below(), Blocks.STONE.defaultBlockState());
+            level.setBlockAndUpdate(rail, Blocks.RAIL.defaultBlockState());
+        }
+        if (uuid) {
+            var reference = capture(pair);
+            CartStore.closeServer(level.getServer());
+            player.setYRot(Direction.NORTH.toYRot());
+            player.setItemInHand(MAIN_HAND, reference.copy());
+            check(useHand(high) == InteractionResult.FAIL && ItemStack.matches(reference, player.getMainHandItem())
+                && player.getInventory().countItem(reference.getItem()) == 1 && before.equals(snapshot()),
+                label + ": over-height placement changed the UUID item or left entities");
+        } else {
+            moveTower(pair, high);
+            var mounted = snapshot();
+            pair.assembly().disassemble(); // No wrench, record or placement path.
+            checkTower(pair);
+            check(mounted.equals(snapshot()), label + ": refusal changed the world");
+        }
+        check(level.getBlockState(high).is(Blocks.RAIL)
+            && BlockPos.betweenClosedStream(high.above(), high.above(3)).allMatch(level::isEmptyBlock),
+            label + ": refusal placed a partial tower");
+        if (uuid) {
+            check(useHand(low) == InteractionResult.SUCCESS && player.getInventory().isEmpty(),
+                label + ": could not retry the retained item one block lower");
+            pair = spawned(label, low);
+        } else {
+            moveTower(pair, low);
+            player.setItemInHand(MAIN_HAND, ItemStack.EMPTY);
+        }
+        checkTower(pair);
+        pair.assembly().disassemble();
+        check(pair.assembly().isRemoved() && pair.cart().isAlive() && pair.cart().getPassengers().isEmpty()
+            && BlockPos.betweenClosedStream(low.above(), low.above(3)).allMatch(p -> level.getBlockState(p).is(Blocks.STONE))
+            && level.getBlockEntity(low.above(4)) instanceof BarrelBlockEntity barrel && barrel.countItem(Items.IRON_INGOT) == 17,
+            label + ": last legal height did not restore all tower cargo");
+        pair.cart().discard();
+        ((BarrelBlockEntity) level.getBlockEntity(low.above(4))).clearContent();
+        level.getEntitiesOfClass(SuperGlueEntity.class, new AABB(low).inflate(5)).forEach(SuperGlueEntity::discard);
+        for (int y = 4; y >= 1; y--) level.setBlockAndUpdate(low.above(y), Blocks.AIR.defaultBlockState());
+        for (var rail : List.of(high, low)) {
+            level.setBlockAndUpdate(rail, Blocks.AIR.defaultBlockState());
+            level.setBlockAndUpdate(rail.below(), Blocks.AIR.defaultBlockState());
+        }
+        check(before.equals(snapshot()), label + ": unexpected drop, vehicle or world change");
+        ok(label);
+    }
+
+    private void bearingChild() throws Exception {
+        level.setBlockAndUpdate(BASE.above(), AllBlocks.MECHANICAL_BEARING.defaultBlockState()
+            .setValue(BlockStateProperties.FACING, Direction.UP));
+        level.setBlockAndUpdate(BASE.above(2), Blocks.BARREL.defaultBlockState());
+        ((BarrelBlockEntity) level.getBlockEntity(BASE.above(2))).setItem(0, diamonds());
+        var parent = mountExisting(EntityType.MINECART);
+        for (int tick = 0; tick <= 1; tick++) {
+            if (tick == 1) parent.assembly().tick();
+            check(parent.assembly().getPassengers().size() == tick, "bearing passenger timing");
+            var before = snapshot();
+            check(MinecartContraptionItem.wrenchCanBeUsedToPickUpMinecartContraptions(player, MAIN_HAND, parent.cart())
+                == InteractionResult.FAIL, "must not detach bearing child at tick " + tick);
+            parent.checkMounted(level);
+            check(before.equals(snapshot()) && player.getInventory().countItem(AllItems.MINECART_CONTRAPTION) == 0,
+                "refusing bearing pickup must not alter the world or deliver a reference");
+            if (tick == 0) {
+                parent.assembly().disassemble();
+                parent.assembly().stopRiding();
+                parent.cart().discard();
+                parent.checkMounted(level);
+                check(before.equals(snapshot()), "premature disassembly orphaned a pending bearing child");
+            }
+        }
+        var child = (OrientedContraptionEntity) parent.assembly().getFirstPassenger();
+        checkBarrel(child.getContraption().getStorage().getAllItemStorages().get(BlockPos.ZERO));
+        var rootTransform = landingTransform(parent.assembly());
+        var connectedPos = parent.assembly().getContraption().getBearingPosOf(child.getUUID());
+        check(connectedPos != null, "stabilized bearing passenger has a connected position");
+        var rootTargets = parent.assembly().getContraption().getBlocks().keySet().stream()
+            .map(rootTransform::apply).toList();
+        var childTargets = landingTargets(child, rootTransform.apply(connectedPos));
+        int parentTop = rootTargets.stream().mapToInt(BlockPos::getY).max().orElseThrow();
+        int childTop = childTargets.stream().mapToInt(BlockPos::getY).max().orElseThrow();
+        int shift = level.getMaxY() - parentTop;
+        check(shift > 0 && childTop + shift > level.getMaxY(),
+            "bearing child extends above the parent's highest block");
+        shiftMounted(parent, shift);
+        rootTransform = landingTransform(parent.assembly());
+        var edgeRootTargets = parent.assembly().getContraption().getBlocks().keySet().stream()
+            .map(rootTransform::apply).toList();
+        childTargets = landingTargets(child, rootTransform.apply(connectedPos));
+        boolean parentInside = edgeRootTargets.stream().allMatch(level::isInWorldBounds);
+        boolean childOutside = childTargets.stream().anyMatch(pos -> !level.isInWorldBounds(pos));
+        boolean safe = LandingChecks.safe(parent.assembly());
+        System.out.println("CART_VAULT_PROBE bearing-child-boundary parentInside=" + parentInside
+            + " childOutside=" + childOutside + " safe=" + safe + " maxY=" + level.getMaxY());
+        check(parentInside && childOutside, "parent is in bounds while stabilized child crosses the world limit");
+        parent.assembly().stopRiding();
+        boolean preserved = parent.assembly().isAlive() && child.isAlive()
+            && parent.assembly().getVehicle() == parent.cart() && parent.cart().hasPassenger(parent.assembly());
+        System.out.println("CART_VAULT_PROBE bearing-child-fixed parentInside=" + parentInside
+            + " childOutside=" + childOutside + " safe=" + safe + " preserved=" + preserved);
+        check(!safe && preserved, "unsafe stopRiding must retain the mounted parent and stabilized child");
+        child.disassemble();
+        child.stopRiding();
+        var childCargo = child.getContraption().getStorage().getAllItemStorages().get(BlockPos.ZERO);
+        checkBarrel(childCargo);
+        boolean childPreserved = parent.assembly().isAlive() && child.isAlive()
+            && parent.assembly().getVehicle() == parent.cart() && child.getVehicle() == parent.assembly()
+            && parent.assembly().hasPassenger(child);
+        check(childPreserved, "unsafe child disassembly and dismount must retain the mounted bearing child and cargo");
+        child.discard();
+        child.kill(level);
+        check(parent.assembly().isAlive() && child.isAlive() && child.getVehicle() == parent.assembly()
+                && parent.assembly().hasPassenger(child),
+            "unsafe child removal must retain the mounted bearing child and cargo");
+        checkBarrel(childCargo);
+        parent.cart().discard();
+        boolean discardedPreserved = parent.cart().isAlive() && parent.assembly().isAlive() && child.isAlive()
+            && parent.assembly().getVehicle() == parent.cart() && child.getVehicle() == parent.assembly();
+        System.out.println("CART_VAULT_PROBE bearing-child-discard preserved=" + discardedPreserved
+            + " cartAlive=" + parent.cart().isAlive() + " parentAlive=" + parent.assembly().isAlive()
+            + " childAlive=" + child.isAlive());
+        check(discardedPreserved, "unsafe base-cart discard must preserve both assemblies and their cargo");
+        parent.cart().hurtServer(level, parent.cart().damageSources().generic(), 1000);
+        boolean damagePreserved = parent.cart().isAlive() && parent.assembly().isAlive() && child.isAlive()
+            && parent.assembly().getVehicle() == parent.cart() && child.getVehicle() == parent.assembly();
+        System.out.println("CART_VAULT_PROBE bearing-child-lethal-hurt preserved=" + damagePreserved
+            + " cartAlive=" + parent.cart().isAlive() + " parentAlive=" + parent.assembly().isAlive()
+            + " childAlive=" + child.isAlive());
+        check(damagePreserved, "lethal base-cart damage must preserve both assemblies and their cargo");
+        shiftMounted(parent, -shift);
+        parent.assembly().stopRiding();
+        check(parent.assembly().isRemoved() && child.isRemoved(), "in-bounds bearing child can disassemble normally");
+        var restored = level.getBlockEntity(BASE.above(2));
+        check(level.getBlockState(BASE.above()).is(AllBlocks.MECHANICAL_BEARING)
+            && restored instanceof BarrelBlockEntity barrel && ItemStack.matches(diamonds(), barrel.getItem(0)),
+            "in-bounds retry restores bearing child cargo");
+        ((BarrelBlockEntity) restored).clearContent();
+        level.setBlockAndUpdate(BASE.above(2), Blocks.AIR.defaultBlockState());
+        level.setBlockAndUpdate(BASE.above(), Blocks.AIR.defaultBlockState());
+        parent.cart().discard();
+        ok("bearing-child-boundary");
+        ok("bearing-before-after-tick");
+    }
+
+    private void unsafeHeightPickup() throws Exception {
+        String label = "unsafe-height-pickup";
+        level.setBlockAndUpdate(BASE.above(), Blocks.BARREL.defaultBlockState());
+        var source = (BarrelBlockEntity) level.getBlockEntity(BASE.above());
+        source.setItem(0, diamonds());
+        var cart = mountExisting(EntityType.MINECART);
+        var high = new BlockPos(RAIL.getX(), level.getMaxY(), RAIL.getZ());
+        shiftMounted(cart, high.getY() - BASE.getY());
+        check(!LandingChecks.safe(cart.assembly()), label + ": fixture must be unsafe at the height boundary");
+        long recordsBefore;
+        try (var entries = Files.list(folder)) {
+            recordsBefore = entries.filter(path -> path.toString().endsWith(".nbt")).count();
+        }
+        var reference = capture(cart);
+        long recordsAfter;
+        try (var entries = Files.list(folder)) {
+            recordsAfter = entries.filter(path -> path.toString().endsWith(".nbt")).count();
+        }
+        check(cart.cart().isRemoved() && cart.assembly().isRemoved() && recordsAfter == recordsBefore + 1,
+            label + ": committed pickup removes exactly one mounted pair after publishing one record");
+        restore(reference, Direction.NORTH, label, restored -> {
+            check(ItemStack.matches(diamonds(), restored.inventory().getItem(0)), label + ": stored cargo survives pickup");
+            restored.assembly().disassemble();
+            var barrel = (BarrelBlockEntity) level.getBlockEntity(RAIL.above());
+            check(ItemStack.matches(diamonds(), barrel.getItem(0)), label + ": cargo restored after safe retry");
+            barrel.clearContent();
+            level.setBlockAndUpdate(RAIL.above(), Blocks.AIR.defaultBlockState());
+        });
+    }
+
+    private static StructureTransform landingTransform(OrientedContraptionEntity assembly) {
+        var origin = BlockPos.containing(assembly.getAnchorVec().add(.5, .5, .5));
+        return new StructureTransform(origin, 0, assembly.getInitialYaw() - assembly.yaw, 0);
+    }
+
+    private static List<BlockPos> landingTargets(OrientedContraptionEntity assembly, BlockPos anchor) {
+        var transform = new StructureTransform(anchor, 0, assembly.getInitialYaw() - assembly.yaw, 0);
+        return assembly.getContraption().getBlocks().keySet().stream().map(transform::apply).toList();
+    }
+
+    private static void shiftMounted(Cart cart, int y) {
+        var entity = cart.cart();
+        entity.setPos(entity.getX(), entity.getY() + y, entity.getZ());
+        cart.assembly().setPos(entity.position());
+    }
+
+    private void rollbackCargo(ItemStack barrel) {
+        // A rollback must not erase or change a bystander's inventory, even if it looks like our cargo.
+        var neighbour = RAIL.east(2).above();
+        level.setBlockAndUpdate(neighbour, Blocks.BARREL.defaultBlockState());
+        var bystander = (BarrelBlockEntity) level.getBlockEntity(neighbour);
+        bystander.setItem(26, diamonds());
+        for (Route route : Route.values()) {
+            for (Point point : List.of(Point.ASSEMBLY, Point.REMOVE_BASE, Point.THROW_AFTER_ASSEMBLY, Point.MOVE_SOURCE)) {
+                place(route, barrel, null, point, "cargo-rollback-" + point);
+            }
+            place(route, barrel, Blocks.BARREL, null, "cargo-retry-dismount", true);
+        }
+        bystander.clearContent();
+        level.setBlockAndUpdate(neighbour, Blocks.AIR.defaultBlockState());
+    }
+
+    private void specialBases() throws Exception {
+        level.setBlockAndUpdate(BASE.above(), Blocks.STONE.defaultBlockState());
+        var chest = mountExisting(EntityType.CHEST_MINECART);
+        var cargo = (MinecartChest) chest.cart();
+        cargo.setItem(0, diamonds());
+        var before = snapshot();
+        check(MinecartContraptionItem.wrenchCanBeUsedToPickUpMinecartContraptions(player, MAIN_HAND, cargo)
+            == InteractionResult.FAIL, "do not package a loaded base as an empty cart");
+        chest.checkMounted(level);
+        check(before.equals(snapshot()) && ItemStack.matches(diamonds(), cargo.getItem(0))
+            && player.getInventory().countItem(AllItems.CHEST_MINECART_CONTRAPTION) == 0,
+            "loaded chest base must keep its inventory, not drop it or deliver an item");
+        ok("chest-base-loaded-rejected");
+        cargo.clearContent();
+        restore(capture(chest), Direction.NORTH, "chest-base-empty-retry", cart -> {
+            check(cart.cart() instanceof MinecartChest base && base.isEmpty(), "restored empty chest base");
+            cart.assembly().disassemble();
+            check(level.getBlockState(RAIL.above()).is(Blocks.STONE), "chest base cargo");
+            level.setBlockAndUpdate(RAIL.above(), Blocks.AIR.defaultBlockState());
+        });
+
+        level.setBlockAndUpdate(BASE.above(), Blocks.BARREL.defaultBlockState());
+        var furnace = mountExisting(EntityType.FURNACE_MINECART);
+        furnace.inventory().setItem(0, new ItemStack(Items.COAL));
+        ((FurnaceFuelAccessor) furnace.cart()).cartVault$setFuel(1729);
+        restore(capture(furnace), Direction.NORTH, "furnace-base-fuel", cart -> {
+            var base = (FurnaceFuelAccessor) cart.cart();
+            check(base.cartVault$getFuel() == 1729, "exact remaining furnace fuel after placement");
+            cart.assembly().tick();
+            check(base.cartVault$getFuel() == 1729 && cart.inventory().countItem(Items.COAL) == 1,
+                "assembly tick must not refuel a burning base");
+            cart.assembly().disassemble();
+            var barrel = (BarrelBlockEntity) level.getBlockEntity(RAIL.above());
+            check(ItemStack.matches(new ItemStack(Items.COAL), barrel.getItem(0)) && barrel.countItem(Items.COAL) == 1,
+                "unspent coal must survive disassembly");
+            barrel.clearContent();
+            level.setBlockAndUpdate(RAIL.above(), Blocks.AIR.defaultBlockState());
+        });
+    }
+
+    Cart assemble(Block cargo) throws Exception {
         level.setBlockAndUpdate(BASE.above(), cargo.defaultBlockState());
         if (cargo == AllBlocks.FLUID_TANK) {
             var tank = (FluidTankBlockEntity) level.getBlockEntity(BASE.above());
             tank.getTankInventory().setFluid(new FluidStack(Fluids.WATER, WATER));
         }
+        return mountExisting(EntityType.MINECART);
+    }
+
+    Cart mountExisting(EntityType<? extends AbstractMinecart> type) throws Exception {
         var mounted = new MountedContraption();
-        check(mounted.assemble(level, BASE), "Create assembly: " + cargo);
+        check(mounted.assemble(level, BASE), "Create assembly: " + level.getBlockState(BASE.above()));
         mounted.removeBlocksFromWorld(level, BlockPos.ZERO);
         mounted.startMoving(level); // initialize actor contexts before the wrench calls stop()
         var cart = AbstractMinecart.createMinecart(level, BASE.getX() + .5, BASE.getY() + .15, BASE.getZ() + .5,
-            EntityType.MINECART, EntitySpawnReason.SPAWN_ITEM_USE, ItemStack.EMPTY, null);
+            type, EntitySpawnReason.SPAWN_ITEM_USE, ItemStack.EMPTY, null);
         cart.setCustomName(Component.literal(CART_NAME));
         check(level.addFreshEntity(cart), "fixture cart spawn");
         var assembly = OrientedContraptionEntity.create(level, mounted, Direction.NORTH);
@@ -214,23 +577,31 @@ public final class SmokeChecks {
         ok(label);
     }
 
-    private ItemStack pickup(Cart fixture) {
+    private ItemStack pickup(Cart fixture, String cargo) {
+        var item = capture(fixture);
+        ok("compact-pickup-" + cargo);
+        return item;
+    }
+
+    ItemStack capture(Cart fixture) {
         var before = snapshot();
+        var type = fixture.cart().getType();
+        var expected = type == EntityType.FURNACE_MINECART ? AllItems.FURNACE_MINECART_CONTRAPTION
+            : type == EntityType.CHEST_MINECART ? AllItems.CHEST_MINECART_CONTRAPTION : AllItems.MINECART_CONTRAPTION;
         check(MinecartContraptionItem.wrenchCanBeUsedToPickUpMinecartContraptions(player, MAIN_HAND, fixture.cart())
             == InteractionResult.SUCCESS, "wrench pickup succeeds");
         check(fixture.cart().isRemoved() && fixture.assembly().isRemoved(), "pickup discards mounted entities");
         check(before.drops().equals(snapshot().drops()), "pickup does not also drop a copy");
         var inventory = player.getInventory();
-        check(inventory.countItem(AllItems.MINECART_CONTRAPTION) == 1, "pickup delivers exactly one item");
+        check(inventory.countItem(expected) == 1, "pickup delivers exactly one " + expected);
         for (int i = 0; i < inventory.getContainerSize(); i++) {
-            if (inventory.getItem(i).is(AllItems.MINECART_CONTRAPTION)) {
+            if (inventory.getItem(i).is(expected)) {
                 var item = inventory.getItem(i).copy();
                 check(!item.has(AllDataComponents.MINECRAFT_CONTRAPTION_DATA), "no inline data after pickup");
                 check(item.getHoverName().getString().equals(CART_NAME), "named pickup");
                 id(item);
                 inventory.clearContent();
                 CustomData.update(DataComponents.CUSTOM_DATA, item, tag -> tag.putString("vault_smoke", "preserve"));
-                ok("compact named pickup, exactly one UUID reference");
                 return item;
             }
         }
@@ -244,7 +615,66 @@ public final class SmokeChecks {
         }
     }
 
+    /** Cold-read the last reference, then require all cargo checks and world cleanup before reporting success. */
+    void restore(ItemStack reference, Direction facing, String label, Consumer<Cart> verify) {
+        restoreAt(reference, facing, label, RAIL, verify);
+    }
+
+    void restoreAt(ItemStack reference, Direction facing, String label, BlockPos rail, Consumer<Cart> verify) {
+        restoreAt(reference, facing, label, rail, true, verify);
+    }
+
+    void restoreAt(ItemStack reference, Direction facing, String label, BlockPos rail, boolean report,
+                   Consumer<Cart> verify) {
+        restoreAt(reference, facing, label, rail, null, report, verify);
+    }
+
+    void restoreAt(ItemStack reference, Direction facing, String label, BlockPos rail, BlockPos allowedChangedBlockEntity,
+                   boolean report, Consumer<Cart> verify) {
+        CartStore.closeServer(level.getServer());
+        var before = snapshot();
+        player.setYRot(facing.toYRot());
+        check(player.getDirection() == facing, label + ": player orientation");
+        player.setItemInHand(MAIN_HAND, reference.copy());
+        check(useHand(rail) == InteractionResult.SUCCESS && player.getInventory().isEmpty(), label + ": consume one");
+        var spawned = spawned(label, rail);
+        verify.accept(spawned);
+        check(spawned.assembly().isRemoved(), label + ": disassembly must finish");
+        spawned.cart().discard();
+        var after = snapshot();
+        check(before.vehicles().equals(after.vehicles()) && before.drops().equals(after.drops()),
+            label + ": unexpected cart, assembly or drop");
+        if (report) {
+            check(before.equals(after), label + ": unexpected world change");
+        } else {
+            var beforeContents = new HashMap<>(before.contents());
+            var afterContents = new HashMap<>(after.contents());
+            if (allowedChangedBlockEntity != null) {
+                beforeContents.remove(allowedChangedBlockEntity);
+                afterContents.remove(allowedChangedBlockEntity);
+            }
+            check(before.blocks().equals(after.blocks()) && beforeContents.equals(afterContents),
+                label + ": unexpected world change outside the explicitly allowed block entity");
+        }
+        if (report) {
+            ok(label);
+        }
+    }
+
+    private InteractionResult useHand() {
+        return useHand(RAIL);
+    }
+
+    private InteractionResult useHand(BlockPos rail) {
+        var hit = new BlockHitResult(Vec3.atCenterOf(rail), Direction.UP, rail, false);
+        return player.getMainHandItem().getItem().useOn(new UseOnContext(player, MAIN_HAND, hit));
+    }
+
     private void place(Route route, ItemStack item, Block expectedCargo, Point point, String scenario) {
+        place(route, item, expectedCargo, point, scenario, false);
+    }
+
+    private void place(Route route, ItemStack item, Block expectedCargo, Point point, String scenario, boolean dismount) {
         String label = route + " " + scenario;
         boolean success = expectedCargo != null;
         boolean legacy = item.has(AllDataComponents.MINECRAFT_CONTRAPTION_DATA);
@@ -261,8 +691,7 @@ public final class SmokeChecks {
         check(slot(route).getCount() == count, label + ": input count");
         Runnable attempt = () -> {
             if (route == Route.HAND) {
-                var hit = new BlockHitResult(Vec3.atCenterOf(RAIL), Direction.UP, RAIL, false);
-                var result = AllItems.MINECART_CONTRAPTION.useOn(new UseOnContext(player, MAIN_HAND, hit));
+                var result = useHand();
                 check(result == (success ? InteractionResult.SUCCESS : InteractionResult.FAIL), label + ": result " + result);
             } else {
                 // Run the actual scheduled block tick, including behavior lookup and writing back the returned stack.
@@ -270,12 +699,27 @@ public final class SmokeChecks {
                 level.getBlockState(pos).tick(level, pos, level.getRandom());
             }
         };
-        if (point == null) {
+        if (point == Point.MOVE_SOURCE) {
+            FailureGate.exercise(point, attempt, () -> {
+                var moved = slot(route).copy();
+                if (route == Route.HAND) {
+                    player.setItemInHand(MAIN_HAND, ItemStack.EMPTY);
+                    player.setItemInHand(OFF_HAND, moved);
+                } else {
+                    dispenser.setItem(0, ItemStack.EMPTY);
+                    dispenser.setItem(8, moved);
+                }
+            });
+        } else if (point == null && !success) {
+            FailureGate.exercise(Point.NO_SPAWN, attempt);
+        } else if (point == null) {
             attempt.run();
         } else {
             FailureGate.exercise(point, attempt);
         }
-        var remaining = slot(route);
+        boolean moved = point == Point.MOVE_SOURCE;
+        check(!moved || slot(route).isEmpty(), label + ": callback's source slot was refilled");
+        var remaining = !moved ? slot(route) : route == Route.HAND ? player.getOffhandItem() : dispenser.getItem(8);
         check(legacy && success ? remaining.isEmpty() : ItemStack.matches(item, remaining), label + ": slot mismatch");
         if (!legacy) {
             check(remaining.getCount() == 1 && !remaining.has(AllDataComponents.MINECRAFT_CONTRAPTION_DATA)
@@ -283,11 +727,15 @@ public final class SmokeChecks {
                 label + ": remaining reference must preserve UUID and unrelated custom data without inline NBT");
         }
         if (success) {
-            verifySpawn(expectedCargo, label);
+            verifySpawn(expectedCargo, label, dismount);
         }
-        check(before.equals(snapshot()), label + ": unexpected cart, assembly, drop or placed block");
-        player.setItemInHand(MAIN_HAND, ItemStack.EMPTY);
-        dispenser.clearContent();
+        if (route == Route.HAND) {
+            player.setItemInHand(moved ? OFF_HAND : MAIN_HAND, ItemStack.EMPTY);
+        } else {
+            dispenser.setItem(moved ? 8 : 0, ItemStack.EMPTY);
+        }
+        check(player.getInventory().isEmpty() && dispenser.isEmpty(), label + ": unexpected extra item");
+        check(before.equals(snapshot()), label + ": unexpected cart, assembly, drop or world change");
         ok(label);
     }
 
@@ -295,13 +743,22 @@ public final class SmokeChecks {
         return route == Route.HAND ? player.getItemInHand(MAIN_HAND) : dispenser.getItem(0);
     }
 
-    private void verifySpawn(Block expectedCargo, String label) {
-        var area = new AABB(RAIL).inflate(2);
+    private Cart spawned(String label) {
+        return spawned(label, RAIL);
+    }
+
+    private Cart spawned(String label, BlockPos rail) {
+        var area = new AABB(rail).inflate(2);
         var carts = level.getEntitiesOfClass(AbstractMinecart.class, area);
         var assemblies = level.getEntitiesOfClass(OrientedContraptionEntity.class, area);
         check(carts.size() == 1 && assemblies.size() == 1, label + ": exactly one live cart and assembly");
         var spawned = new Cart(carts.getFirst(), assemblies.getFirst());
         spawned.checkMounted(level);
+        return spawned;
+    }
+
+    private void verifySpawn(Block expectedCargo, String label, boolean dismount) {
+        var spawned = spawned(label);
         var contraption = spawned.assembly().getContraption();
         var blocks = contraption.getBlocks();
         check(blocks.size() == 2 && blocks.get(BlockPos.ZERO).state().is(AllBlocks.MINECART_ANCHOR)
@@ -310,7 +767,12 @@ public final class SmokeChecks {
             var items = contraption.getStorage().getAllItemStorages();
             check(items.size() == 1, "one mounted inventory");
             checkBarrel(items.get(CARGO));
-            spawned.assembly().disassemble();
+            // A real dismount after commit must still trigger Create's normal disassembly.
+            if (dismount) {
+                spawned.assembly().stopRiding();
+            } else {
+                spawned.assembly().disassemble();
+            }
             var barrel = (BarrelBlockEntity) level.getBlockEntity(RAIL.above());
             checkBarrel(barrel);
             barrel.clearContent();
@@ -337,14 +799,28 @@ public final class SmokeChecks {
                 drops.add(entity.getUUID());
             }
         }
-        var blocks = BlockPos.betweenClosedStream(BASE.offset(-2, -1, -2), RAIL.offset(2, 2, 2))
-            .map(level::getBlockState).toList();
-        return new Snapshot(vehicles, drops, blocks);
+        Map<BlockPos, CompoundTag> contents = new HashMap<>();
+        List<BlockState> blocks = new ArrayList<>();
+        for (var pos : BlockPos.betweenClosed(BASE.offset(-2, -1, -2), RAIL.offset(2, 2, 2))) {
+            blocks.add(level.getBlockState(pos));
+            var block = level.getBlockEntity(pos);
+            if (block != null) {
+                contents.put(pos.immutable(), block.saveWithFullMetadata(level.registryAccess()));
+            }
+        }
+        return new Snapshot(vehicles, drops, blocks, contents);
     }
 
-    private record Snapshot(Set<UUID> vehicles, Set<UUID> drops, List<BlockState> blocks) {}
+    private record Snapshot(Set<UUID> vehicles, Set<UUID> drops, List<BlockState> blocks,
+                            Map<BlockPos, CompoundTag> contents) {}
 
-    private record Cart(AbstractMinecart cart, OrientedContraptionEntity assembly) {
+    record Cart(AbstractMinecart cart, OrientedContraptionEntity assembly) {
+        Container inventory() {
+            var storages = assembly.getContraption().getStorage().getAllItemStorages();
+            check(storages.size() == 1 && storages.containsKey(CARGO), "one mounted inventory at the cargo position");
+            return storages.get(CARGO);
+        }
+
         void checkMounted(ServerLevel level) {
             check(cart.isAlive() && assembly.isAlive() && level.getEntity(cart.getId()) == cart
                 && level.getEntity(assembly.getId()) == assembly && cart.getFirstPassenger() == assembly
@@ -352,7 +828,7 @@ public final class SmokeChecks {
         }
     }
 
-    private static ItemStack diamonds() {
+    static ItemStack diamonds() {
         var stack = new ItemStack(Items.DIAMOND, 17);
         stack.set(DataComponents.CUSTOM_NAME, Component.literal("Mounted after assembly"));
         return stack;

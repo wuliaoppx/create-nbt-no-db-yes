@@ -1,5 +1,9 @@
 {
   "cart_vault.inventory_full": "背包已满，请腾出一格后再拾取矿车装配。",
+  "cart_vault.chest_not_empty": "请先清空箱式矿车本身的物品，再拾取矿车装配。",
+  "cart_vault.bearing_attached": "轴承上仍有子装配，请先拆卸子装配再拾取矿车。",
+  "cart_vault.source_changed": "物品或所在槽位已变化，已取消放置矿车。",
+  "cart_vault.unsafe_landing": "此处无法安全拆车，已保留物品。请检查高度、朝向和储存容量。",
   "cart_vault.pickup_failed": "无法安全保存装配数据，矿车未被拾取。",
   "cart_vault.delivery_failed": "无法将装配物品放入背包，矿车未被拾取。",
   "cart_vault.missing_payload": "无法从当前世界存档读取装配数据，已保留物品。",

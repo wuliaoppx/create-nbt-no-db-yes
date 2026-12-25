@@ -11,7 +11,11 @@ import org.slf4j.Logger;
 
 import com.mojang.logging.LogUtils;
 import com.simibubi.create.AllDataComponents;
+import com.simibubi.create.api.behaviour.movement.MovementBehaviour;
+import com.simibubi.create.content.contraptions.Contraption;
 import com.simibubi.create.content.contraptions.OrientedContraptionEntity;
+import com.simibubi.create.content.contraptions.actors.psi.PortableStorageInterfaceMovement;
+import com.simibubi.create.content.kinetics.base.BlockBreakingMovementBehaviour;
 
 import io.github.cartvault.storage.CartStore;
 import net.minecraft.core.Direction;
@@ -40,6 +44,7 @@ public final class CartPayloads {
 
         UUID id;
         try {
+            CartFuel.save(payload, entity);
             NbtBudget.check(payload);
             if (Direction.valueOf(payload.getString("InitialOrientation")) != entity.getInitialOrientation()) {
                 throw new IOException("Minecart orientation changed while encoding");
@@ -77,6 +82,59 @@ public final class CartPayloads {
         return reference.getUUID(REFERENCE_KEY);
     }
 
+    record Checked(Contraption contraption, Direction orientation, int fuel) {
+    }
+
+    static Checked loadChecked(ServerLevel level, ItemStack stack, UUID id) throws IOException {
+        // Cache admission (and eviction of a failed hit) must include semantic validation.
+        if (id != null) {
+            return store(level).read(id, stream -> checked(level, readPayload(stream)));
+        }
+        return checked(level, load(level, stack, null));
+    }
+
+    private static Checked checked(ServerLevel level, CompoundTag payload) throws IOException {
+        int fuel = CartFuel.read(payload);
+        Direction orientation = Direction.valueOf(payload.getString("InitialOrientation"));
+        Contraption contraption = ContraptionChecks.decode(level, payload, null);
+        resumeCompletedBreakers(contraption);
+        replayPortableStorageInterfaces(contraption);
+        return new Checked(contraption, orientation, fuel);
+    }
+
+    private static void replayPortableStorageInterfaces(Contraption contraption) {
+        for (var actor : contraption.getActors()) {
+            var context = actor.getRight();
+            if (MovementBehaviour.REGISTRY.get(context.state) instanceof PortableStorageInterfaceMovement) {
+                context.firstMovement = true;
+            }
+        }
+    }
+
+    /**
+     * A completed breaker's WaitingTicks/LastPos retry marker refers to the old world
+     * position. Clear it after relocation only when no active BreakingPos remains; keep
+     * the in-progress block-breaking state and unrelated actor data intact.
+     */
+    private static void resumeCompletedBreakers(Contraption contraption) {
+        for (var actor : contraption.getActors()) {
+            var context = actor.getRight();
+            if (!(MovementBehaviour.REGISTRY.get(context.state) instanceof BlockBreakingMovementBehaviour)
+                || context.data.contains("BreakingPos") || !context.data.contains("LastPos")
+                || !context.data.contains("WaitingTicks", net.minecraft.nbt.Tag.TAG_INT)) {
+                continue;
+            }
+            int waiting = context.data.getInt("WaitingTicks");
+            if (waiting < 0 || waiting > 10) {
+                continue;
+            }
+            context.data.remove("WaitingTicks");
+            context.data.remove("LastPos");
+            context.stall = false;
+        }
+    }
+
+    // Raw NBT access for diagnostics and tests. Placement must go through loadChecked.
     static CompoundTag load(ServerLevel level, ItemStack stack, UUID id) throws IOException {
         if (id != null) {
             return store(level).read(id, CartPayloads::readPayload);

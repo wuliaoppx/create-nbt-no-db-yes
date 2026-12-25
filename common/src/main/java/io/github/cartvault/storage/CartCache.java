@@ -29,8 +29,16 @@ final class CartCache {
     }
 
     boolean mightFit(long length) {
-        return length > 0 && length <= budget
-            && ENTRY_WEIGHT + ((length + BLOCK_SIZE - 1) / BLOCK_SIZE) * BLOCK_WEIGHT <= budget;
+        return length > 0 && length <= budget && weightOf(length) <= budget;
+    }
+
+    private static long weightOf(long length) {
+        return ENTRY_WEIGHT + ((length + BLOCK_SIZE - 1) / BLOCK_SIZE) * BLOCK_WEIGHT;
+    }
+
+    synchronized boolean hasSpareSpace(long length) {
+        discardExpired(clock.getAsLong());
+        return mightFit(length) && weightOf(length) <= budget - allocatedBytes;
     }
 
     synchronized Payload acquire(CartStore store, UUID id) {
@@ -88,23 +96,40 @@ final class CartCache {
         return allocatedBytes;
     }
 
-    private boolean reserve(CartStore store, long weight, boolean evict) {
-        if (store.cacheClosed || weight > budget) {
-            return false;
-        }
+    // Only verified data already held in a small I/O buffer may evict. Do a
+    // complete fit check first: leases and in-flight captures are not victims.
+    synchronized void admit(CartStore store, UUID id, byte[] data, int length) {
+        if (store.cacheClosed || !mightFit(length)) return;
         discardExpired(clock.getAsLong());
-        if (evict && weight > budget - allocatedBytes) {
+        // Another cold reader may have admitted the same immutable record while we decoded it.
+        if (entries.containsKey(new Key(store, id))) return;
+        long needed = weightOf(length) - (budget - allocatedBytes);
+        if (needed > 0) {
+            long replaceable = 0;
+            for (Payload payload : entries.values()) {
+                if (payload.references == 1) replaceable += payload.weight;
+                if (replaceable >= needed) break;
+            }
+            if (replaceable < needed) return;
             var iterator = entries.values().iterator();
-            while (weight > budget - allocatedBytes && iterator.hasNext()) {
+            while (needed > 0) {
                 Payload eldest = iterator.next();
                 if (eldest.references == 1) {
+                    needed -= eldest.weight;
                     remove(iterator, eldest);
                 }
             }
         }
-        if (weight > budget - allocatedBytes) {
-            return false;
+        try (var capture = new Capture(store)) {
+            capture.append(data, 0, length);
+            capture.publish(id, length);
         }
+    }
+
+    private boolean reserve(CartStore store, long weight) {
+        if (store.cacheClosed || weight > budget) return false;
+        if (weight > budget - allocatedBytes) discardExpired(clock.getAsLong());
+        if (weight > budget - allocatedBytes) return false;
         allocatedBytes += weight;
         return true;
     }
@@ -127,15 +152,12 @@ final class CartCache {
 
     final class Capture implements AutoCloseable {
         private final CartStore store;
-        private final boolean evict;
         private Payload payload;
         private boolean discarded;
 
-        // Unknown-length writes may use free space, never displace committed records.
-        // Only a known-size disk read or a complete published buffer may replace LRU data.
-        Capture(CartStore store, boolean evict) {
+        // A streaming read may still fail its checksum or codec, even with a known size.
+        Capture(CartStore store) {
             this.store = store;
-            this.evict = evict;
         }
 
         void append(int value) {
@@ -187,7 +209,7 @@ final class CartCache {
             }
             synchronized (CartCache.this) {
                 int weight = BLOCK_WEIGHT + (payload == null ? ENTRY_WEIGHT : 0);
-                if ((payload != null && payload.weight + weight > budget) || !reserve(store, weight, evict)) {
+                if (!reserve(store, weight)) {
                     close();
                     return false;
                 }

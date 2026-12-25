@@ -14,6 +14,7 @@ import com.simibubi.create.content.contraptions.mounted.MinecartContraptionItem;
 
 import io.github.cartvault.forge.CartPayloads;
 import io.github.cartvault.forge.CartTransfer;
+import io.github.cartvault.forge.PlacementSource;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.InteractionResult;
@@ -31,10 +32,12 @@ import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 @Mixin(MinecartContraptionItem.class)
 abstract class MinecartContraptionItemMixin {
     @Inject(method = "wrenchCanBeUsedToPickUpMinecartContraptions", remap = false, cancellable = true,
-        at = @At(value = "INVOKE", remap = false,
+        locals = LocalCapture.CAPTURE_FAILHARD, at = @At(value = "INVOKE", remap = false,
             target = "Lcom/simibubi/create/content/contraptions/Contraption;stop(Lnet/minecraft/world/level/Level;)V"))
-    private static void cartVault$beforeStop(PlayerInteractEvent.EntityInteract event, CallbackInfo callback) {
-        if (!CartTransfer.hasRoom(event)) {
+    private static void cartVault$beforeStop(PlayerInteractEvent.EntityInteract event, CallbackInfo callback,
+                                             Entity target, Player player, ItemStack wrench, AbstractMinecart cart,
+                                             Type type, List<Entity> passengers, OrientedContraptionEntity assembly) {
+        if (!CartTransfer.canPickup(event, cart, assembly)) {
             callback.cancel();
         }
     }
@@ -58,7 +61,8 @@ abstract class MinecartContraptionItemMixin {
         if (!CartPayloads.hasPayload(stack) || !(world instanceof ServerLevel level)) {
             return;
         }
-        callback.setReturnValue(CartTransfer.place(level, stack, cart, player == null ? null : player.getDirection(), player));
+        PlacementSource input = PlacementSource.hand(stack, player, context.getHand());
+        callback.setReturnValue(CartTransfer.place(level, input, cart, player == null ? null : player.getDirection()));
     }
 
     @Inject(method = "useOn", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/item/ItemStack;shrink(I)V"), cancellable = true)

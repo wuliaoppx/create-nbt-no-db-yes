@@ -5,7 +5,7 @@ plugins {
 }
 
 group = 'io.github.cartvault'
-version = '0.2.1'
+version = '0.2.3'
 base.archivesName = 'create-nbt-no-db-yes-forge-1.20.1'
 
 def modId = 'cart_vault'
@@ -16,6 +16,7 @@ def verifyCartVault = providers.gradleProperty('verifyCartVault').isPresent()
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 sourceSets.main.java.srcDir('../common/src/main/java')
 apply from: '../common/verification.gradle'
+apply from: '../common/create-libraries.gradle'
 if (verifyCartVault) {
     sourceSets.main.java.srcDir('src/gameTest/java')
     sourceSets.main.resources.srcDir('src/gameTest/resources')
@@ -51,7 +52,9 @@ repositories {
 
 dependencies {
     implementation minecraft.dependency('net.minecraftforge:forge:1.20.1-47.4.32')
-    implementation renamer.dependency('maven.modrinth:create:8amzvn9x')
+    def createMod = 'maven.modrinth:create:8amzvn9x'
+    createRelease createMod
+    implementation renamer.dependency(createMod)
     annotationProcessor 'org.spongepowered:mixin:0.8.7:processor'
 }
 

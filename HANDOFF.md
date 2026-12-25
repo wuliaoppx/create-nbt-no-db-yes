@@ -1,0 +1,84 @@
+# Create:NBT No！DB Yes！项目交接
+
+**交接快照：2026-12-25。** 本次发布从 `main` / `origin/main` 的 `8f46404`（0.2.1）起步，三端版本现为 **0.2.3**，README 与 CHANGELOG 已更新。用户明确授权完成测试后提交并推送 GitHub；不创建 GitHub Release，也不在日常世界部署。
+
+## 项目用途
+
+这是 Minecraft Java 版 Create 的附属模组。玩家用扳手拾取矿车装配时，物品保留名称等信息，装配载荷改由 UUID 引用。完整的装配数据，包括方块、移动行为、装配上的挂载库存和流体，保存为 `世界目录/data/cart_vault/<UUID>.nbt`，每条记录使用 GZIP 压缩。Forge 1.20.1 将 UUID 写入物品 NBT 的 `tag`，NeoForge 和 Fabric 将它写入 `minecraft:custom_data` 的 `cart_vault` 字段。
+
+玩家放置物品或固定发射器将其放到轨道上时，服务端读取记录并恢复矿车和装配。主世界、下界和末地共享同一个世界的记录目录。这个设计减少了物品在背包、容器和掉落物中保存及同步的数据量。装配放出后仍由 Create 保存和同步，拾取和放置仍在服务端同步进行。
+
+| 工程 | Minecraft | 加载器 | 对应前置 | JDK |
+| --- | --- | --- | --- | --- |
+| `forge/` | 1.20.1 | Forge 47.4.32 | Create 6.0.8 | 17 |
+| `neoforge/` | 1.21.1 | NeoForge 21.1.268 | Create 6.0.10 | 21 |
+| `fabric/` | 26.1.2 | Fabric Loader 0.19.2 | Create Fly 26.1.2-6.0.9-4 | 25 |
+
+源码和文档采用 MIT 许可证。平台依赖、安装和玩家操作见 [README](README.md)，许可证见 [LICENSE](LICENSE)。
+
+## 代码从哪里读
+
+| 职责 | 入口 |
+| --- | --- |
+| 记录写入、按 UUID 读取、服务端会话关闭 | 三端共用 [CartStore.java](common/src/main/java/io/github/cartvault/storage/CartStore.java)。缓存和 NBT 边界辅助类同目录。 |
+| 扳手回收、手持及固定发射器放置 | Forge [CartTransfer.java](forge/src/main/java/io/github/cartvault/forge/CartTransfer.java)，NeoForge [CartTransfer.java](neoforge/src/main/java/io/github/cartvault/neoforge/CartTransfer.java)，Fabric [CartVault.java](fabric/src/main/java/io/github/cartvault/fabric/CartVault.java) 和 [CartPlacement.java](fabric/src/main/java/io/github/cartvault/fabric/CartPlacement.java)。对应平台的 `mixin/` 接入 Create 或 Create Fly。 |
+| 装配解码与数据校验 | Forge、NeoForge 分别从 [Forge CartPayloads.java](forge/src/main/java/io/github/cartvault/forge/CartPayloads.java) 和 [NeoForge CartPayloads.java](neoforge/src/main/java/io/github/cartvault/neoforge/CartPayloads.java) 进入 `ContraptionChecks` 和 `MountedChecks`。Fabric 从 [CartPayload.java](fabric/src/main/java/io/github/cartvault/fabric/CartPayload.java) 进入 `StructureChecks`。 |
+| 拆车前预检 | 三端使用 `LandingChecks` 预估世界坐标和实际朝向，用 `MultiblockSafety` 检查变换后的控制器落点及实时库存、液量。可从 [NeoForge LandingChecks.java](neoforge/src/main/java/io/github/cartvault/neoforge/LandingChecks.java) 读起。 |
+| 测试和只读排查 | [verify.py](tools/verify.py) 调度三端隔离服，两个 Forge 系的场景位于各自 `src/gameTest/`，Fabric 探针位于 `fabric/verification/`。共享存储测试入口是 [CartStoreTest.java](common/src/test/java/io/github/cartvault/storage/CartStoreTest.java)。[inspect_vault.py](tools/inspect_vault.py) 检查文件与 GZIP 外层。 |
+
+## 接手时要守住的数据边界
+
+- **拾取顺序。** 先检查背包空间、底车及轴承，校验编码结果并写入外置记录，核实引用物品已交付后再移除原车。写盘失败时车和货应留在现场。Create 的序列化入口可能已停止移动行为，瞬时工作进度可能重置。扩大失败恢复范围时需单独验证。
+- **放置顺序。** 先校验载荷，再生成并挂载临时实体，最后复核来源槽、乘骑关系和落地条件。扣件前失败应清理临时实体，并拦住回滚过程中的拆车。兼容旧内嵌物品的原流程。比较物品时要保住组件、位置、数量和编解码结果，避免为放行正常物品而跳过无关组件。
+- **记录寿命。** 记录经同目录临时文件写入、文件刷盘和原子移动。记录写入与玩家物品保存各自提交。放置后保留记录，以支持物品副本和存档回滚。当前没有自动回收机制，清理前也无法靠只读工具判断引用是否仍存在。
+- **缓存与备份。** 缓存保存压缩字节，默认共享 10 MiB、按存档会话隔离，闲置 10 分钟后过期。编辑或恢复记录前先关服并备份整个世界。跨 Minecraft 大版本迁移前，在原环境中放出装配。UUID 本身只能定位文件，无法恢复缺失内容。
+- **拒绝有损的旧数据。** Fabric 旧记录若同时写有机械手主手和完整库存，两侧冲突时保留物品及原文件，结合可信备份核实。容量不兼容时恢复原配置或在旧配置下卸货。已经在途的多方块装配，可开回安全高度或换回可用朝向后重试。
+
+## 0.2.3 验证状态
+
+本版集中处理三端的冷读恢复、嵌套库存校验、轴承 child 递归拆车预检和危险实体移除。NeoForge 的第二轮审查还补上 `stall=false` breaker 等待清除以及 nested child 的 `disassemble`/`stopRiding`/`discard`/`kill` 根链保护；Forge 和 Fabric 同步采用根装配检查。水平轴承 child 罐补上半转后容量检查和 live fluid storage 路由。最初复现见 [0.2.2 深度审计](build/audit22/审计报告-0.2.2.md)。
+
+| 已完成的验证 | 结果与证据 |
+| --- | --- |
+| Forge 隔离服 | 最终同源码回归 103/103 GameTests，见 [Forge 日志](build/verification/final-forge-20261225/forge-server.log)。 |
+| NeoForge 隔离服 | 最终同源码回归 117/117 GameTests，见 [NeoForge 日志](build/verification/final-neoforge-20261225/neoforge-build.log)。 |
+| Fabric 隔离服 | 最终同源码回归 188 个具名通过标记，并以唯一 `CART_VAULT_SMOKE_PASS` 收尾，见 [Fabric 日志](build/verification/final-fabric-20261225/fabric-server.log)。 |
+| Python 工具 | 只读 NBT 工具回归 5/5。 |
+| Fabric 固定存储接口 | 两种摆放顺序和写盘失败后重试均为收货 16 个、拆车 33 个铁锭，合计等于原有的 49 个。重试成功后，旧接口引用取出和插入均为 0。[常规](build/fix23/live/run-h2htwonp/live.log#L99) · [反序](build/fix23/live/run-h2htwonp/liveReverse.log#L99) · [失败后重试](build/fix23/live/run-h2htwonp/liveRetry.log#L106) |
+| Fabric 模拟玩家 | 当时的候选 JAR 在有、无 Fabric API 的两套专服各通过 5 个场景，走服务端交互包处理。测试玩家由探针控制。[有 API](build/fix23/opt/candidate23/api.log) · [无 API](build/fix23/opt/candidate23/noapi.log) |
+| 存储与工具 | `fix23-f` 已运行共享存储测试，含同一 UUID 重复准入的回归。只读检查工具另有 5 个 Python 单测通过。[存储测试输出](build/verification/fix23-f/neoforge-build.log#L15) · [工具测试](tools/test_inspect_vault.py) |
+
+Fabric **0.2.1 → 0.2.3** 两个独立 JVM 的 UUID 和嵌套货物恢复已通过，最终进程 PID 17012、7016；见 [写入日志](build/verification/v0.2.3/restart-record.log) 与 [恢复日志](build/verification/v0.2.3/restart-recover.log)。本轮使用 `build/v22-core/check.py` 逐端重建并复验三端；最终源码包含 root-walk、一次性拆卸许可与水平轴承 child 罐路由修改。
+
+### 深度复查记录
+
+曾列为待办的问题均已落实到实现与对应隔离测试。独立审查另外发现 NeoForge 冷读 false-stall 与直接 OCE 移除旁路，以及三端共有的稳定轴承 child 拆卸/脱乘/移除和安全拆卸后的二次预检问题；均已补保护和具名测试，并纳入最新全量回归。
+
+1. **轴承子装配越界。** 三端递归预检父子装配边界和子多方块存储；越界时保留带货 mounted tree，回到安全高度可卸载。
+2. **双矿车扳手解联。** Forge 入口预检覆盖双端与链路场景；外部模组自定义连接和库存回调不在保证范围内。[复现片段](build/fix23/coupling/fixture.java)
+3. **嵌套容器样品。** 三端比较潜影盒、Bundle/收纳袋、工具箱及 Create 无线控制器链接库存中的样品、槽位与数量。
+4. **压路机重力方块等待。** 使用真实钻头和压路机测试十刻等待冷读；清除无活动 BreakingPos 的旧坐标，并保持进行中的工作位置和进度。
+5. **水平轴承子罐半转。** Forge、NeoForge 和 Fabric 分别覆盖 drain、empty、fill；断言落地四个 tank、唯一 controller 和准确总液量。
+
+## 开发和验证
+
+Windows 工作区为 `E:\DSH第二工作区`。项目目录 `Create  no NBT yes DB` 在 `Create` 后有两个空格。各平台进入各自目录运行 `gradlew.bat build`，产物在对应 `build/libs/`。Linux 或 macOS 使用 `./gradlew build`。`build` 和 `check` 都执行共享 `storageTest`。
+
+隔离服从仓库根目录启动，需要 Python 3.10+ 和对应 JDK。以下路径参数指向独立测试服及前置 JAR，需替换示例占位符。
+
+```powershell
+python -B -m unittest discover -s tools
+python tools/verify.py neoforge --run-label handoff-neo
+python tools/verify.py forge --forge-server "Forge测试服目录" --forge-create "Create 6.0.8 JAR" --run-label handoff-forge
+python tools/verify.py fabric --fabric-server "Fabric测试服目录" --fabric-create "Create Fly 6.0.9-4 专用服 JAR" --run-label handoff-fabric
+```
+
+设置 `JAVA17_HOME`、`JAVA21_HOME`、`JAVA25_HOME` 指向 JDK 根目录。NeoForge 可用 `--neo-create` 指定本地 Create 包。只有依赖齐全才用 `--offline`，这台机器此前 Forge 需要在线构建。用新 `--run-label` 保存每次日志。通过条件包括场景断言、数量或结束标记，以及进程退出状态。Forge 用正式 SRG 环境和带验证类的临时包，NeoForge 用 GameTest 开发启动器，Fabric 用正式包和独立探针。脚本在临时世界执行实体移除、写入失败等场景，日常服只应安装正式 JAR。
+
+本机已经配置好的便捷入口是 [check.py](build/v22-core/check.py)。它使用本机 Zulu、Gradle 和测试服路径，换机器先核对路径。`build/` 里的日志、探针和快照被 Git 忽略，换工作区或交接给别人时需随文档单独保留。0.2.3 修改前的未提交 0.2.2 源码在 [基线快照](build/fix23/base/)，适合区分两轮改动。不要用 Git 回退指令覆盖当前工作树。
+
+## 收尾状态
+
+1. 最终三端回归（Forge 103、NeoForge 117、Fabric 188）、Python 工具测试（5/5）和 Fabric 跨 JVM 冷恢复均通过；结论限于隔离用例，不外推到所有第三方模组或强制移除路径。
+2. 已按最终 production JAR 更新 `build/release/0.2.3/`、SHA-256 与验证摘要；只收录三端 production JAR，排除 smoke、gametest、unobfuscated 包并保留 [0.2.2 归档](build/release/0.2.2/)。
+3. 用户明确授权提交并推送 GitHub；不创建 GitHub Release，也不在日常世界部署。

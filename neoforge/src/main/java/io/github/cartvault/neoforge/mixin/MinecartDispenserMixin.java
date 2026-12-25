@@ -9,6 +9,7 @@ import com.llamalad7.mixinextras.sugar.Local;
 
 import io.github.cartvault.neoforge.CartPayloads;
 import io.github.cartvault.neoforge.CartTransfer;
+import io.github.cartvault.neoforge.PlacementSource;
 import net.minecraft.core.Direction;
 import net.minecraft.core.dispenser.BlockSource;
 import net.minecraft.world.entity.vehicle.AbstractMinecart;
@@ -21,8 +22,9 @@ abstract class MinecartDispenserMixin {
     private void cartVault$dispenseFromVault(BlockSource source, ItemStack stack, CallbackInfoReturnable<ItemStack> callback,
                                             @Local AbstractMinecart cart, @Local Direction facing) {
         if (CartPayloads.hasPayload(stack)) {
-            CartTransfer.place(source.level(), stack, cart, facing, null);
-            callback.setReturnValue(stack);
+            PlacementSource input = PlacementSource.dispenser(stack, source);
+            CartTransfer.place(source.level(), input, cart, facing);
+            callback.setReturnValue(input.remainder());
         }
     }
 }

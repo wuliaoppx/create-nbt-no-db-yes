@@ -1,1 +1,6 @@
 gradlew text eol=lf
+LICENSE text eol=lf
+*.json text eol=lf
+*.toml text eol=lf
+*.mcmeta text eol=lf
+*.nbt binary

@@ -1,0 +1,23 @@
+package io.github.cartvault.fabric.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+import com.zurrtum.create.content.contraptions.OrientedContraptionEntity;
+
+import io.github.cartvault.fabric.CartPlacement;
+
+@Mixin(value = OrientedContraptionEntity.class, remap = false)
+abstract class MountedPassengerMixin {
+    // stopRiding unconditionally detaches after disassemble, even if disassembly was canceled.
+    // Keep the live pair together, but allow removal and provisional placement rollback.
+    @Inject(method = "stopRiding", at = @At("HEAD"), cancellable = true)
+    private void cartVault$keepMounted(CallbackInfo callback) {
+        var assembly = (OrientedContraptionEntity) (Object) this;
+        if (CartPlacement.shouldPreserveUnsafeMountedAssembly(assembly)) {
+            callback.cancel();
+        }
+    }
+}

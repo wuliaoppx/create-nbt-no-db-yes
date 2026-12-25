@@ -8,6 +8,7 @@ import com.zurrtum.create.content.contraptions.OrientedContraptionEntity;
 import com.zurrtum.create.content.contraptions.mounted.MinecartContraptionItem;
 import io.github.cartvault.fabric.CartPlacement;
 import io.github.cartvault.fabric.CartVault;
+import io.github.cartvault.fabric.PlacementSource;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
@@ -20,9 +21,11 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.vehicle.minecart.AbstractMinecart;
+import net.minecraft.world.entity.vehicle.minecart.MinecartChest;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.UseOnContext;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
@@ -32,13 +35,51 @@ abstract class MinecartContraptionItemMixin {
     @Inject(method = "wrenchCanBeUsedToPickUpMinecartContraptions", cancellable = true,
         at = @At(value = "INVOKE", target =
             "Lcom/zurrtum/create/content/contraptions/Contraption;stop(Lnet/minecraft/world/level/Level;)V"))
-    private static void cartVault$requireSpace(Player player, InteractionHand hand, Entity entity,
-        CallbackInfoReturnable<InteractionResult> callback) {
+    private static void cartVault$beforeStop(Player player, InteractionHand hand, Entity entity,
+        CallbackInfoReturnable<InteractionResult> callback, @Local AbstractMinecart cart,
+        @Local OrientedContraptionEntity assembly) {
+        if (!cartVault$canPickup(player, cart, assembly)) {
+            callback.setReturnValue(InteractionResult.FAIL);
+        }
+    }
+
+    @Unique
+    private static boolean cartVault$canPickup(Player player, AbstractMinecart cart, OrientedContraptionEntity assembly) {
+        if (CartPlacement.isPending(assembly) || !cart.isAlive() || !assembly.isAlive() || assembly.getVehicle() != cart) {
+            player.sendOverlayMessage(Component.translatableWithFallback("cart_vault.delivery_failed",
+                "Could not deliver the minecart contraption to your inventory.").withStyle(ChatFormatting.RED));
+            return false;
+        }
+        if (cart instanceof MinecartChest chest && (chest.getContainerLootTable() != null || !chest.isEmpty())) {
+            player.sendOverlayMessage(Component.translatableWithFallback("cart_vault.chest_not_empty",
+                "Empty the minecart's own chest before picking up the contraption.").withStyle(ChatFormatting.RED));
+            return false;
+        }
+        if (cartVault$hasBearingChild(assembly)) {
+            player.sendOverlayMessage(Component.translatableWithFallback("cart_vault.bearing_attached",
+                "Disassemble the attached bearing contraption before pickup.").withStyle(ChatFormatting.RED));
+            return false;
+        }
         if (player.getInventory().getFreeSlot() < 0) {
             player.sendOverlayMessage(Component.translatableWithFallback("cart_vault.inventory_full",
                 "Free an inventory slot before picking up the minecart contraption.").withStyle(ChatFormatting.RED));
-            callback.setReturnValue(InteractionResult.FAIL);
+            return false;
         }
+        return true;
+    }
+
+    @Unique
+    private static boolean cartVault$hasBearingChild(OrientedContraptionEntity assembly) {
+        var parent = assembly.getContraption();
+        for (Entity passenger : assembly.getPassengers()) {
+            if (passenger instanceof OrientedContraptionEntity && parent.getBearingPosOf(passenger.getUUID()) != null) {
+                return true;
+            }
+        }
+        // Mirror Fly's onEntityInitialize: a linked child exists even before its first ride.
+        return assembly.tickCount == 0 && !assembly.level().getEntitiesOfClass(OrientedContraptionEntity.class,
+            assembly.getBoundingBox().inflate(1), child -> child != assembly && child.isAlive()
+                && parent.getBearingPosOf(child.getUUID()) != null).isEmpty();
     }
 
     @WrapOperation(method = "wrenchCanBeUsedToPickUpMinecartContraptions", at = @At(value = "INVOKE", target =
@@ -65,12 +106,18 @@ abstract class MinecartContraptionItemMixin {
     @WrapOperation(method = "wrenchCanBeUsedToPickUpMinecartContraptions", at = @At(value = "INVOKE", target =
         "Lnet/minecraft/world/entity/player/Inventory;placeItemBackInInventory(Lnet/minecraft/world/item/ItemStack;)V"))
     private static void cartVault$confirmDelivery(Inventory inventory, ItemStack item, Operation<Void> original,
-        @Local(argsOnly = true) Player player, @Cancellable CallbackInfoReturnable<InteractionResult> callback) {
+        @Local(argsOnly = true) Player player, @Local AbstractMinecart cart, @Local OrientedContraptionEntity assembly,
+        @Cancellable CallbackInfoReturnable<InteractionResult> callback) {
         // Recheck after actor/advancement callbacks. The new UUID cannot merge with an existing stack.
+        if (!cartVault$canPickup(player, cart, assembly)) {
+            callback.setReturnValue(InteractionResult.FAIL);
+            return;
+        }
         int slot = inventory.getFreeSlot();
         if (slot >= 0) {
             original.call(inventory, item.copy());
             if (ItemStack.matches(item, inventory.getItem(slot))) {
+                CartVault.disconnectPickupInterfaces(assembly);
                 return;
             }
         }
@@ -84,7 +131,8 @@ abstract class MinecartContraptionItemMixin {
     private void cartVault$place(UseOnContext context, CallbackInfoReturnable<InteractionResult> callback,
         @Local AbstractMinecart cart) {
         Player player = context.getPlayer();
-        CartPlacement result = CartPlacement.place((ServerLevel) context.getLevel(), context.getItemInHand(), cart,
+        PlacementSource input = PlacementSource.hand(context.getItemInHand(), player, context.getHand());
+        CartPlacement result = CartPlacement.place((ServerLevel) context.getLevel(), input, cart,
             player == null ? null : player.getDirection());
         if (result == CartPlacement.UNMANAGED) {
             return;
@@ -95,11 +143,10 @@ abstract class MinecartContraptionItemMixin {
         }
         if (player != null) {
             player.sendOverlayMessage(result.failureMessage().copy().withStyle(ChatFormatting.RED));
-            if (player instanceof ServerPlayer serverPlayer && serverPlayer.connection != null) {
+            if (player instanceof ServerPlayer serverPlayer && serverPlayer.connection != null && input.slot() >= 0) {
                 // Unmodified Create Fly clients predict shrink even if the server rejected placement.
                 Inventory inventory = player.getInventory();
-                int slot = context.getHand() == InteractionHand.OFF_HAND ? Inventory.SLOT_OFFHAND : inventory.getSelectedSlot();
-                serverPlayer.connection.send(inventory.createInventoryUpdatePacket(slot));
+                serverPlayer.connection.send(inventory.createInventoryUpdatePacket(input.slot()));
             }
         }
         callback.setReturnValue(InteractionResult.FAIL);

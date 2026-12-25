@@ -8,6 +8,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.NbtOps;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.CustomData;
@@ -61,6 +62,12 @@ record PayloadChecks(SmokeChecks smoke, ServerLevel level, Path folder) {
         bad(tank, "unknown fluid storage type", tag -> storage(tag, "fluids").putString("type", "removed:tank"));
         bad(tank, "unknown fluid", tag -> fluid(tag).putString("id", "removed:water"));
         bad(tank, "negative fluid amount", tag -> fluid(tag).putInt("amount", -1));
+        bad(tank, "tank-over-capacity", tag -> fluid(tag).putInt("amount",
+            storage(tag, "fluids").getInt("capacity").orElseThrow() + 1));
+        bad(tank, "tank-oversized-handler", tag -> {
+            var tankData = storage(tag, "fluids");
+            tankData.putInt("capacity", tankData.getInt("capacity").orElseThrow() * 2);
+        });
         bad(tank, "missing fluid amount", tag -> fluid(tag).remove("amount"));
         bad(tank, "missing fluid storage", tag -> first(tag, "fluids").remove("storage"));
         bad(tank, "missing entire tank", tag -> tag.getList("fluids").orElseThrow().clear());
@@ -77,6 +84,112 @@ record PayloadChecks(SmokeChecks smoke, ServerLevel level, Path folder) {
         NbtIo.writeCompressed(broken, recordPath(reference));
         check(broken.equals(read(reference)), label + ": bad fixture did not round trip through NBT");
         smoke.rejectBoth(reference, label);
+    }
+
+    void actor(ItemStack reference, boolean deployer) throws IOException {
+        check(read(reference).getList("Actors").orElseThrow().size() == 1, "one actor in the actual record");
+        if (deployer) {
+            bad(reference, "deployer-missing-data", tag -> {
+                for (var entry : blocks(tag)) {
+                    var block = (CompoundTag) entry;
+                    if (block.getLong("Pos").orElseThrow() == SmokeChecks.CARGO.asLong()) {
+                        block.remove("Data");
+                    }
+                }
+            });
+        } else {
+            bad(reference, "drill-missing-actors", tag -> tag.remove("Actors"));
+            bad(reference, "drill-duplicate-actor", tag ->
+                tag.getList("Actors").orElseThrow().add(first(tag, "Actors").copy()));
+            bad(reference, "drill-wrong-position", tag -> first(tag, "Actors").store("Pos", BlockPos.CODEC, BlockPos.ZERO));
+            bad(reference, "drill-wait-type", tag -> breakerData(first(tag, "Actors")).putString("WaitingTicks", "10"));
+            bad(reference, "drill-missing-lastpos", tag -> {
+                var data = breakerData(first(tag, "Actors"));
+                data.putInt("WaitingTicks", 10);
+                data.remove("LastPos");
+            });
+            bad(reference, "drill-bad-lastpos", tag -> breakerData(first(tag, "Actors")).putInt("LastPos", 1));
+            bad(reference, "drill-bad-breakingpos", tag -> breakerData(first(tag, "Actors")).putInt("BreakingPos", 1));
+        }
+    }
+
+    private static CompoundTag breakerData(CompoundTag actor) {
+        return actor.getCompound("Data").orElseThrow();
+    }
+
+    private static CompoundTag deployer(CompoundTag tag) {
+        return blocks(tag).stream().map(CompoundTag.class::cast)
+            .filter(block -> block.getLong("Pos").orElseThrow() == SmokeChecks.CARGO.asLong())
+            .findFirst().orElseThrow().getCompound("Data").orElseThrow();
+    }
+
+    void heldItem(ItemStack reference) throws IOException {
+        bad(reference, "deployer-old-stale-hand", tag -> deployer(tag).getCompound("Inventory").orElseThrow()
+            .getList("Inventory").orElseThrow().clear());
+        bad(reference, "deployer-held-count-conflict", tag -> first(tag, "Actors").getCompound("Data").orElseThrow()
+            .getCompound("HeldItem").orElseThrow().putInt("count", 2));
+        for (boolean handOnly : new boolean[]{false, true}) {
+            var payload = read(reference);
+            first(payload, "Actors").getCompound("Data").orElseThrow().getCompound("HeldItem").orElseThrow().remove("count");
+            if (handOnly) deployer(payload).remove("Inventory");
+            var item = reference.getItem().getDefaultInstance();
+            item.set(AllDataComponents.MINECRAFT_CONTRAPTION_DATA, payload.copy());
+            check(CartVault.store(level, item) && payload.equals(read(item)),
+                "accept implicit count=1 and optional Inventory, handOnly=" + handOnly);
+        }
+        bad(reference, "deployer-unknown-item", tag -> {
+            var data = first(tag, "Actors").getCompound("Data").orElseThrow();
+            var held = data.getCompound("HeldItem").orElseThrow();
+            check(held.getString("id").orElseThrow().equals("minecraft:iron_ingot"), "loaded hand in source record");
+            held.putString("id", "removed:ingot");
+        });
+    }
+
+    void roller(ItemStack reference) throws IOException {
+        bad(reference, "roller-invalid-mode", tag -> {
+            for (var entry : blocks(tag)) {
+                var block = (CompoundTag) entry;
+                if (block.getLong("Pos").orElseThrow() == SmokeChecks.CARGO.asLong()) {
+                    block.getCompound("Data").orElseThrow().putInt("ScrollValue", -1);
+                }
+            }
+        });
+    }
+
+    ItemStack activeBreaker(ItemStack reference) throws IOException {
+        var payload = read(reference);
+        var actor = first(payload, "Actors");
+        var data = breakerData(actor);
+        data.store("BreakingPos", BlockPos.CODEC, SmokeChecks.CARGO.above());
+        data.putInt("Progress", 4);
+        data.putInt("TicksUntilNextProgress", 1);
+        data.putInt("WaitingTicks", 7);
+        data.store("LastPos", BlockPos.CODEC, SmokeChecks.CARGO);
+        actor.putBoolean("Stall", true);
+        var active = reference.getItem().getDefaultInstance();
+        active.set(AllDataComponents.MINECRAFT_CONTRAPTION_DATA, payload.copy());
+        check(CartVault.store(level, active), "active breaker fixture can be stored");
+        return active;
+    }
+
+    void inventory(ItemStack reference, String label, int fixedSize) throws IOException {
+        bad(reference, label + "-missing-storage", tag -> tag.getList("items").orElseThrow().clear());
+        if (fixedSize > 0) {
+            bad(reference, label + "-short-inventory", tag -> {
+                var value = storage(tag, "items").getCompound("value").orElseThrow();
+                check(value.getInt("size").orElseThrow() == fixedSize, "fixed-size fixture");
+                value.putInt("size", fixedSize - 1);
+            });
+        }
+    }
+
+    void missingPart(ItemStack reference) throws IOException {
+        bad(reference, "tank-missing-part", tag -> {
+            var captured = first(tag, "CapturedMultiblocks");
+            var parts = captured.getList("Parts").orElseThrow();
+            check(parts.size() == 4, "expected all four tank parts");
+            parts.set(0, BlockPos.CODEC.encodeStart(NbtOps.INSTANCE, SmokeChecks.CARGO.above(5)).getOrThrow());
+        });
     }
 
     private static CompoundTag first(CompoundTag tag, String list) {

@@ -12,6 +12,7 @@ import com.simibubi.create.content.contraptions.mounted.MinecartContraptionItem;
 
 import io.github.cartvault.neoforge.CartPayloads;
 import io.github.cartvault.neoforge.CartTransfer;
+import io.github.cartvault.neoforge.PlacementSource;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
@@ -24,8 +25,9 @@ import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 abstract class MinecartContraptionItemMixin {
     @Inject(method = "wrenchCanBeUsedToPickUpMinecartContraptions", cancellable = true, at = @At(value = "INVOKE",
         target = "Lcom/simibubi/create/content/contraptions/Contraption;stop(Lnet/minecraft/world/level/Level;)V"))
-    private static void cartVault$beforeStop(PlayerInteractEvent.EntityInteract event, CallbackInfo callback) {
-        if (!CartTransfer.hasRoom(event)) {
+    private static void cartVault$beforeStop(PlayerInteractEvent.EntityInteract event, CallbackInfo callback,
+                                             @Local AbstractMinecart cart, @Local OrientedContraptionEntity assembly) {
+        if (!CartTransfer.canPickup(event, cart, assembly)) {
             callback.cancel();
         }
     }
@@ -49,7 +51,8 @@ abstract class MinecartContraptionItemMixin {
 
         Player player = context.getPlayer();
         ServerLevel level = (ServerLevel) context.getLevel();
-        callback.setReturnValue(CartTransfer.place(level, stack, cart, player == null ? null : player.getDirection(), player));
+        PlacementSource input = PlacementSource.hand(stack, player, context.getHand());
+        callback.setReturnValue(CartTransfer.place(level, input, cart, player == null ? null : player.getDirection()));
     }
 
     @Inject(method = "useOn", at = @At(value = "INVOKE",

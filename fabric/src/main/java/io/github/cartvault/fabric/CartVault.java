@@ -23,7 +23,11 @@ import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.NoSuchFileException;
+import java.util.Collections;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.WeakHashMap;
 import java.util.function.Supplier;
 import java.util.zip.GZIPInputStream;
 
@@ -31,6 +35,9 @@ public final class CartVault {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final String REFERENCE_KEY = "cart_vault";
     private static final ScopedValue<OrientedContraptionEntity> PICKUP = ScopedValue.newInstance();
+    // Fly clears WorkingPos even on failed pickups. Track actual connections, including an
+    // endpoint still serving the previous stop, without retaining a world or loading chunks.
+    private static final Map<OrientedContraptionEntity, Set<InterfaceLink>> INTERFACES = new WeakHashMap<>();
 
     private CartVault() {
     }
@@ -58,6 +65,43 @@ public final class CartVault {
         }
     }
 
+    public interface InterfaceLink {
+        void cartVault$disconnectIfOwned(OrientedContraptionEntity assembly);
+    }
+
+    public static void rememberInterface(OrientedContraptionEntity assembly, InterfaceLink endpoint) {
+        synchronized (INTERFACES) {
+            INTERFACES.computeIfAbsent(assembly, ignored -> Collections.newSetFromMap(new WeakHashMap<>())).add(endpoint);
+        }
+    }
+
+    public static void forgetInterface(OrientedContraptionEntity assembly, InterfaceLink endpoint) {
+        synchronized (INTERFACES) {
+            var endpoints = INTERFACES.get(assembly);
+            if (endpoints != null && endpoints.remove(endpoint) && endpoints.isEmpty()) {
+                INTERFACES.remove(assembly);
+            }
+        }
+    }
+
+    public static void disconnectPickupInterfaces(OrientedContraptionEntity assembly) {
+        CartPlacement.allowPickupRemoval(assembly);
+        Set<InterfaceLink> endpoints;
+        synchronized (INTERFACES) {
+            endpoints = INTERFACES.remove(assembly);
+        }
+        if (endpoints == null) return;
+        for (var endpoint : endpoints) {
+            try {
+                endpoint.cartVault$disconnectIfOwned(assembly);
+            } catch (RuntimeException failure) {
+                // Fly clears the capability before notifying neighbours. A callback must not
+                // leave both the already delivered reference and the paid-out assembly alive.
+                LOGGER.error("Failed to close portable interface on {}", assembly.getUUID(), failure);
+            }
+        }
+    }
+
     private static boolean store(ServerLevel level, ItemStack item, @Nullable OrientedContraptionEntity original) {
         CompoundTag payload = item.get(AllDataComponents.MINECRAFT_CONTRAPTION_DATA);
         if (payload == null) {
@@ -65,8 +109,11 @@ public final class CartVault {
         }
 
         try {
+            if (original != null) {
+                CartFuel.save(payload, original);
+            }
             NbtBudget.check(payload);
-            CartPayload.decode(level, payload, original);
+            CartPayload.checkEncoding(level, payload, original);
             UUID id = store(level).write(stream -> NbtIo.writeCompressed(payload, stream));
             CustomData.update(DataComponents.CUSTOM_DATA, item, tag -> tag.store(REFERENCE_KEY, UUIDUtil.CODEC, id));
             item.remove(AllDataComponents.MINECRAFT_CONTRAPTION_DATA);
@@ -88,7 +135,7 @@ public final class CartVault {
         if (inline != null) {
             // Legacy inline data takes precedence over any unrelated or stale reference.
             NbtBudget.check(inline);
-            return CartPayload.decode(level, inline.copy(), null);
+            return CartPayload.restore(level, inline.copy());
         }
         CompoundTag data = item.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY).copyTag();
         if (!data.contains(REFERENCE_KEY)) {
@@ -99,7 +146,7 @@ public final class CartVault {
         }
         UUID id = data.read(REFERENCE_KEY, UUIDUtil.CODEC).orElseThrow();
         try {
-            return store(level).read(id, stream -> CartPayload.decode(level, readPayload(stream), null));
+            return store(level).read(id, stream -> CartPayload.restore(level, readPayload(stream)));
         } catch (NoSuchFileException missing) {
             throw missing;
         } catch (IOException | RuntimeException exception) {

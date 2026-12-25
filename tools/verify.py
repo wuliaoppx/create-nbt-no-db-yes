@@ -1,5 +1,6 @@
 """Build and run real server regressions using only disposable worlds (Python 3.10+)."""
 import argparse
+from collections import Counter
 import os
 from pathlib import Path
 import re
@@ -36,6 +37,70 @@ def verify_production(jar):
         require(archive.testzip() is None and 'META-INF/LICENSE' in names, f'Bad release: {jar}')
         require(not any('GameTest' in n or n.endswith('game_test.nbt') or n.startswith(('vaultsmoke/', 'vaultprobe/'))
                         for n in names), f'Test code in {jar}')
+        require(not any(n.endswith('.jar') for n in names), f'Unexpected embedded dependency in {jar}')
+
+
+def check_scenarios(platform, text, log):
+    if platform == 'fabric':
+        required = set('''compact-pickup-stone compact-pickup-barrel compact-pickup-tank bearing-before-after-tick
+            bearing-child-boundary
+            bearing-child-fluid-safety
+            bearing-child-tank-drain-halfturn bearing-child-tank-empty-halfturn bearing-child-tank-fill-halfturn
+            nested-item-components
+            shulker-toolbox-slot-5 shulker-toolbox-slot-2-count-2 bundle-toolbox-order
+            linked-controller-frequency-slot-5
+            drill-active-breaker-resume
+            unsafe-height-pickup
+            chest-base-loaded-rejected chest-base-empty-retry furnace-base-fuel drill-save-reload roller-save-reload
+            deployer-saved-cleared deployer-saved-held toolbox-filled-filtered-empty dispenser-9-slots
+            dropper-9-slots shulker-27-slots vault-shrink-empty-tail vault-capacity-retry vault-expand tank-fill-north
+            tank-fill-east tank-fill-south tank-fill-west tank-drain-east tank-empty-south tank-tall-west
+            tank-single-east height-uuid-retry height-direct-retry tank-partial-turn-retry'''.split())
+        required.update(('item-packager-stone', 'item-packager-toolbox', 'item-filter-toolbox',
+                         'item-sand-release', 'item-sand-switch'))
+        required.update(f'disabled-deployer loaded={loaded} inline={inline}'
+                        for loaded in ('true', 'false') for inline in ('true', 'false'))
+        required.update(('blocked write', 'full inventory, drop denied', 'HAND hot cache with record temporarily absent',
+                         'DISPENSER valid sidecar', 'HAND cold barrel, 17 named diamonds through disassembly',
+                         'DISPENSER cold tank, 4000 water', '65535-byte ASCII and Chinese fields and valid nested data'))
+        required.update('write rejected: ' + case for case in ('65536-byte string', 'multibyte string',
+                        'modified UTF-8 NUL', 'oversized key', 'over-depth compound'))
+        both = {'legacy inline takes precedence', 'corrupt gzip trailer', 'missing record', 'malformed UUID',
+                'unknown contraption type', 'unknown storage type', 'unknown item', 'missing storage',
+                'missing entire inventory', 'invalid item count', 'missing mounted position', 'duplicate mounted position',
+                'unknown block', 'invalid block property', 'missing anchor', 'anchor only', 'empty block list',
+                'duplicate Pos', 'missing Pos', 'missing State', 'invalid State index', 'unknown fluid storage type',
+                'unknown fluid', 'negative fluid amount', 'missing fluid amount', 'missing fluid storage', 'missing entire tank'}
+        both.update(prefix + point for prefix in ('rollback ', 'legacy rollback ')
+                    for point in ('CART', 'MOUNT', 'ASSEMBLY', 'THROW_AFTER_ASSEMBLY'))
+        both.update('''tank-over-capacity tank-oversized-handler cargo-rollback-ASSEMBLY cargo-rollback-REMOVE_BASE
+            cargo-rollback-THROW_AFTER_ASSEMBLY cargo-rollback-MOVE_SOURCE cargo-retry-dismount drill-missing-actors
+            drill-duplicate-actor drill-wrong-position drill-wait-type drill-missing-lastpos drill-bad-lastpos
+            drill-bad-breakingpos deployer-missing-data deployer-unknown-item roller-invalid-mode
+            dispenser-missing-storage dispenser-short-inventory dropper-missing-storage dropper-short-inventory
+            shulker-missing-storage shulker-short-inventory vault-missing-storage vault-shrink-occupied tank-missing-part'''.split())
+        both.update(('deployer-old-stale-hand', 'deployer-held-count-conflict'))
+        if os.environ.get('CART_VAULT_HANDOFF'):
+            both.add('old-empty-inventory-with-stale-hand')
+        for route in ('HAND', 'DISPENSER'):
+            required.update(f'{route} {case}' for case in both)
+        seen = Counter(line.split('CART_VAULT_SMOKE_OK ', 1)[1].strip()
+                       for line in text.splitlines() if 'CART_VAULT_SMOKE_OK ' in line)
+        require(text.count('CART_VAULT_SMOKE_PASS') == 1 and 'CART_VAULT_SMOKE_FAILED' not in text
+                and 'Exception stopping the server' not in text,
+                f'Missing or failed Fabric assertions: {log}')
+    else:
+        # Verify each generated case, not only a green test count. There is also one
+        # asynchronous @GameTest for the original pickup/placement sequence.
+        suite = ROOT / platform / f'src/gameTest/java/io/github/cartvault/{platform}/CartVaultGameTest.java'
+        ids = re.findall(r'\btest\("([\w-]+)"', suite.read_text(encoding='utf-8'))
+        required = set(ids)
+        seen = Counter(re.findall(r'CART_VAULT_GAMETEST_OK ([\w-]+)', text))
+        passes = re.findall(r'All (\d+) required tests passed', text)
+        require(len(required) == len(ids) >= 67 and passes == [str(len(ids) + 1)],
+                f'Missing or failed GameTests: {log}')
+    invalid = sorted(name for name in required | seen.keys() if name not in required or seen[name] != 1)
+    require(not invalid, f'Missing, repeated or unexpected {platform} cases: {invalid} ({log})')
 
 
 def stage_forge(server, work):
@@ -125,7 +190,7 @@ def verify(platform, work, options):
         command.extend(['-PverifyCartVault', 'runGameTestServer', f'-PtestGameDirectory={work}'])
         if options.neo_create:
             command.append(f'-PcreateJar={options.neo_create.resolve()}')
-    build_log = LOGS / f'{platform}-build.log'
+    build_log = work.parent / f'{platform}-build.log'
     text = run(command, project, env, build_log, timeout=1200)
     require('Passed: persistence,' in text and 'BUILD SUCCESSFUL' in text, f'Storage tests or build did not pass: {build_log}')
     libs = project / 'build/libs'
@@ -138,7 +203,7 @@ def verify(platform, work, options):
     if platform != 'neoforge':
         mods = work / 'mods'
         mods.mkdir()
-        log = LOGS / f'{platform}-server.log'
+        log = work.parent / f'{platform}-server.log'
         if platform == 'fabric':
             stage_fabric(options.fabric_server, work)
             shutil.copyfile(options.fabric_create, mods / 'create-fly.jar')
@@ -166,13 +231,7 @@ def verify(platform, work, options):
             launch = ['@forge.args']
         text = run([java, '-Xmx2g', '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8',
                     '-Dstderr.encoding=UTF-8', *launch], work, env, log)
-    if platform == 'fabric':
-        require(text.count('CART_VAULT_SMOKE_PASS') == 1 and 'CART_VAULT_SMOKE_FAILED' not in text
-                and text.count('CART_VAULT_SMOKE_OK ') >= 85 and 'Exception stopping the server' not in text,
-                f'Missing or failed Fabric assertions: {log}')
-    else:
-        passes = re.findall(r'All (\d+) required tests passed', text)
-        require(len(passes) == 1 and int(passes[0]) >= 25, f'Missing or failed GameTests: {log}')
+    check_scenarios(platform, text, log)
     print(f'PASS {platform}: {jar.name}', flush=True)
 
 
@@ -180,6 +239,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('platform', choices=['all', *PLATFORMS])
     parser.add_argument('--offline', action='store_true', help='use cached Gradle dependencies')
+    parser.add_argument('--run-label', help='save logs under a separate name inside build/verification')
     for name in ('forge-server', 'forge-create', 'fabric-server', 'fabric-create', 'neo-create'):
         parser.add_argument('--' + name, type=Path)
     options = parser.parse_args()
@@ -187,16 +247,22 @@ def main():
     for name in ('forge', 'fabric'):
         if name in selected and not (getattr(options, name + '_server') and getattr(options, name + '_create')):
             parser.error(f'{name} requires --{name}-server and --{name}-create')
-    LOGS.mkdir(parents=True, exist_ok=True)
+    logs = LOGS
+    if options.run_label:
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', options.run_label):
+            parser.error('invalid run label')
+        logs = LOGS / options.run_label
+        require(logs.resolve().parent == LOGS.resolve(), 'Unexpected log directory')
+    logs.mkdir(parents=True, exist_ok=True)
     for name in selected:
         # Keep the build directory's inherited permissions for the Java child
         # processes (Python 3.13's private Windows temp ACL can exclude them).
-        work = LOGS / f'{name}-{uuid.uuid4().hex}'
+        work = logs / f'{name}-{uuid.uuid4().hex}'
         work.mkdir()
         try:
             verify(name, work, options)
         finally:
-            require(work.resolve().parent == LOGS.resolve() and not work.is_symlink(), 'Unexpected test location')
+            require(work.resolve().parent == logs.resolve() and not work.is_symlink(), 'Unexpected test location')
             shutil.rmtree(work)
 
 

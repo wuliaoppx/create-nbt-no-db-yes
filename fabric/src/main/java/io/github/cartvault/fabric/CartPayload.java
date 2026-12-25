@@ -11,12 +11,14 @@ import com.zurrtum.create.api.contraption.storage.item.MountedItemStorageType;
 import com.zurrtum.create.content.contraptions.Contraption;
 import com.zurrtum.create.content.contraptions.OrientedContraptionEntity;
 import com.zurrtum.create.content.contraptions.mounted.MountedContraption;
+import com.zurrtum.create.content.fluids.tank.FluidTankBlockEntity;
 import com.zurrtum.create.content.fluids.tank.storage.FluidTankMountedStorage;
+import com.zurrtum.create.infrastructure.config.AllConfigs;
 import com.zurrtum.create.infrastructure.fluids.FluidStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.IntArrayTag;
 import net.minecraft.nbt.IntTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.LongTag;
@@ -26,6 +28,8 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.ShulkerBoxBlock;
+import net.minecraft.world.level.block.entity.DispenserBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.StructureBlockInfo;
 import net.minecraft.world.level.storage.TagValueInput;
@@ -35,20 +39,33 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
 
+import static io.github.cartvault.fabric.StructureChecks.position;
+
 /** Validate both the serialized contract and the actual result of Create Fly's tolerant reader. */
-record CartPayload(MountedContraption contraption, Direction orientation) {
+record CartPayload(MountedContraption contraption, Direction orientation, int fuel) {
     // Bound dense ItemStackHandler allocations independently of the sparse NBT representation.
     private static final int MAX_MOUNTED_SLOTS = 4 * 1024 * 1024;
 
-    static CartPayload decode(ServerLevel level, CompoundTag payload, @Nullable OrientedContraptionEntity original)
+    static void checkEncoding(ServerLevel level, CompoundTag payload, @Nullable OrientedContraptionEntity original)
         throws IOException {
+        decode(level, payload, original, false);
+    }
+
+    // The caller owns this copy. Only the placement path can adjust obsolete, empty vault slots.
+    static CartPayload restore(ServerLevel level, CompoundTag payload) throws IOException {
+        return decode(level, payload, null, true);
+    }
+
+    private static CartPayload decode(ServerLevel level, CompoundTag payload,
+        @Nullable OrientedContraptionEntity original, boolean restoring) throws IOException {
         var ops = level.registryAccess().createSerializationContext(NbtOps.INSTANCE);
         ContraptionType type = read(payload, "Type", ContraptionType.CODEC, ops);
-        BlockPos anchor = position(payload, "Anchor", ops);
+        BlockPos anchor = position(payload.get("Anchor"), "Anchor");
         Direction orientation = read(payload, "InitialOrientation", Direction.CODEC, ops);
         var blocks = blocks(payload.getCompound("Blocks").orElseThrow(), ops);
-        var items = mounts(payload, "items", blocks, ops);
-        var fluids = mounts(payload, "fluids", blocks, ops);
+        StructureChecks.checkMultiblocks(payload, blocks, ops);
+        var items = mounts(payload, "items", blocks, ops, restoring);
+        var fluids = mounts(payload, "fluids", blocks, ops, restoring);
 
         var problems = new ProblemReporter.Collector();
         Contraption restored = Contraption.fromData(level,
@@ -58,9 +75,10 @@ record CartPayload(MountedContraption contraption, Direction orientation) {
         }
         // Permit registered subclasses that actually implement the mounted format, not e.g. a piston.
         if (!(restored instanceof MountedContraption mounted) || mounted.getType() != type
-            || !anchor.equals(mounted.anchor) || !blocks.equals(mounted.getBlocks())) {
+            || !anchor.equals(mounted.anchor) || original != null && !blocks.equals(original.getContraption().getBlocks())) {
             throw new IOException("Mismatched minecart type, anchor or blocks");
         }
+        StructureChecks.checkBlocksAndActors(payload, mounted, blocks, ops);
         var storage = mounted.getStorage();
         var actualItems = storage.getAllItemStorages();
         var actualFluids = storage.getFluids().storages;
@@ -69,30 +87,31 @@ record CartPayload(MountedContraption contraption, Direction orientation) {
         for (var block : blocks.values()) {
             var pos = block.pos();
             var state = block.state();
-            if (state.is(Blocks.BARREL) || state.is(Blocks.CHEST) || state.is(Blocks.TRAPPED_CHEST)) {
-                if (!actualItems.containsKey(pos) || actualItems.get(pos).getContainerSize() != 27) {
-                    throw new IOException("Missing or incompatible container at " + pos);
-                }
+            int fixedSize = fixedSize(state);
+            var inventory = actualItems.get(pos);
+            if (fixedSize > 0 && (inventory == null || inventory.getContainerSize() != fixedSize)) {
+                throw new IOException("Missing or incompatible " + fixedSize + "-slot container at " + pos);
+            }
+            if (state.is(AllBlocks.ITEM_VAULT) && (inventory == null || inventory.getContainerSize() <= 0)) {
+                throw new IOException("Missing or invalid mounted item vault at " + pos);
             }
             if (state.is(AllBlocks.FLUID_TANK)) {
                 // captureMultiblock stores the local controller position even on the controller itself.
                 var data = block.nbt();
                 boolean controller = data == null || !data.contains("Controller")
-                    || pos.equals(position(data, "Controller", ops));
+                    || pos.equals(position(data.get("Controller"), "Controller"));
                 if (controller != actualFluids.containsKey(pos)) {
                     throw new IOException("Missing or misplaced fluid tank at " + pos);
                 }
             }
-        }
-        for (var fluid : actualFluids.values()) {
-            if (fluid instanceof FluidTankMountedStorage tank && tank.getFluid().getAmount() > tank.getCapacity()) {
-                throw new IOException("Mounted fluid exceeds tank capacity");
+            if (actualFluids.get(pos) instanceof FluidTankMountedStorage tank) {
+                checkTank(block, tank);
             }
         }
         if (original != null) {
-            checkOriginal(original, mounted, orientation);
+            checkOriginal(original, mounted, orientation, ops);
         }
-        return new CartPayload(mounted, orientation);
+        return new CartPayload(mounted, orientation, CartFuel.read(payload));
     }
 
     private static Map<BlockPos, StructureBlockInfo> blocks(CompoundTag data, DynamicOps<Tag> ops) throws IOException {
@@ -130,15 +149,51 @@ record CartPayload(MountedContraption contraption, Direction orientation) {
         return blocks;
     }
 
+    private static int fixedSize(BlockState state) {
+        if (state.is(Blocks.BARREL) || state.is(Blocks.CHEST) || state.is(Blocks.TRAPPED_CHEST)
+            || (state.getBlock() instanceof ShulkerBoxBlock
+                && BuiltInRegistries.BLOCK.getKey(state.getBlock()).getNamespace().equals("minecraft"))) {
+            return 27;
+        }
+        if (state.is(Blocks.DISPENSER) || state.is(Blocks.DROPPER)) {
+            return DispenserBlockEntity.CONTAINER_SIZE;
+        }
+        return 0;
+    }
+
+    private static void checkTank(StructureBlockInfo block, FluidTankMountedStorage tank) throws IOException {
+        int amount = tank.getFluid().getAmount();
+        if (tank.getCapacity() <= 0 || amount < 0 || amount > tank.getCapacity()) {
+            throw new IOException("Invalid or over-capacity mounted fluid tank at " + block.pos());
+        }
+        if (!block.state().is(AllBlocks.FLUID_TANK)) {
+            return; // Add-ons reusing this storage need not share the built-in tank's geometry.
+        }
+        var data = block.nbt();
+        int width = data == null ? 1 : data.getIntOr("Size", 0);
+        int height = data == null ? 1 : data.getIntOr("Height", 0);
+        if (width < 1 || width > FluidTankBlockEntity.getMaxSize() || height < 1) {
+            throw new IOException("Invalid fluid tank dimensions at " + block.pos());
+        }
+        // Fly uses its configured per-block capacity, not the mounted handler's declared capacity,
+        // when loading the block entity. Creative tanks have a separate storage and unmount contract.
+        int volume = Math.multiplyExact(width * width, height);
+        int target = Math.multiplyExact(volume, FluidTankBlockEntity.getCapacityMultiplier());
+        // A partly full old handler could otherwise accept more than the block can keep after disassembly.
+        if (tank.getCapacity() > target) {
+            throw new IOException("Mounted tank exceeds current block capacity at " + block.pos());
+        }
+    }
+
     private static Map<BlockPos, CompoundTag> mounts(CompoundTag payload, String key,
-        Map<BlockPos, StructureBlockInfo> blocks, DynamicOps<Tag> ops) throws IOException {
+        Map<BlockPos, StructureBlockInfo> blocks, DynamicOps<Tag> ops, boolean restoring) throws IOException {
         Map<BlockPos, CompoundTag> mounts = new HashMap<>();
         long slots = 0;
         for (Tag tag : payload.getList(key).orElseThrow(() -> new IOException("Missing " + key + " list"))) {
             if (!(tag instanceof CompoundTag entry) || !(entry.get("storage") instanceof CompoundTag storage)) {
                 throw new IOException("Missing mounted " + key + " storage");
             }
-            BlockPos pos = position(entry, "pos", ops);
+            BlockPos pos = position(entry.get("pos"), "pos");
             var block = blocks.get(pos);
             if (block == null || mounts.put(pos, storage) != null) {
                 throw new IOException("Missing or duplicate mounted " + key + " position " + pos);
@@ -155,12 +210,39 @@ record CartPayload(MountedContraption contraption, Direction orientation) {
                         || (slots += size.value()) > MAX_MOUNTED_SLOTS) {
                         throw new IOException("Invalid or excessive mounted inventory size at " + pos);
                     }
+                    if (owner == AllBlocks.ITEM_VAULT) {
+                        checkVault(block, value, size.value(), restoring);
+                    }
                 }
             } else if (read(storage, "type", MountedFluidStorageType.CODEC, ops) != MountedFluidStorageType.REGISTRY.get(owner)) {
                 throw new IOException("Incompatible fluid storage at " + pos);
             }
         }
         return mounts;
+    }
+
+    private static void checkVault(StructureBlockInfo block, CompoundTag value, int size, boolean restoring)
+        throws IOException {
+        int capacity = AllConfigs.server().logistics.vaultCapacity.get();
+        var data = block.nbt();
+        // Fly reads this compact assembly-time snapshot into a fixed list before applying live cargo.
+        if (data != null && data.getListOrEmpty("Inventory").size() > capacity) {
+            throw new IOException("Vault block snapshot exceeds current capacity at " + block.pos());
+        }
+        if (size <= capacity) {
+            return;
+        }
+        // ItemSlots encodes only occupied slots. Never silently truncate one or leave the obsolete
+        // slots open for new cargo during movement: ItemVaultHandler.setItem ignores out-of-range writes.
+        for (String slot : value.getCompound("items").orElseThrow().keySet()) {
+            if (Integer.parseInt(slot) >= capacity) {
+                throw new IOException("Occupied vault slot " + slot + " exceeds capacity " + capacity
+                    + " at " + block.pos());
+            }
+        }
+        if (restoring) {
+            value.putInt("size", capacity);
+        }
     }
 
     private static <T> void checkContents(Map<BlockPos, CompoundTag> expected, Map<BlockPos, T> actual,
@@ -179,10 +261,10 @@ record CartPayload(MountedContraption contraption, Direction orientation) {
     }
 
     private static void checkOriginal(OrientedContraptionEntity original, MountedContraption restored,
-        Direction orientation) throws IOException {
+        Direction orientation, DynamicOps<Tag> ops) throws IOException {
         Contraption live = original.getContraption();
         if (original.getInitialOrientation() != orientation || live.getType() != restored.getType()
-            || !live.anchor.equals(restored.anchor) || !live.getBlocks().equals(restored.getBlocks())) {
+            || !live.anchor.equals(restored.anchor)) {
             throw new IOException("Encoding changed the minecart structure");
         }
         var items = live.getStorage().getAllItemStorages();
@@ -199,7 +281,7 @@ record CartPayload(MountedContraption contraption, Direction orientation) {
                 throw new IOException("Encoding changed mounted inventory at " + pos);
             }
             for (int i = 0; i < before.getContainerSize(); i++) {
-                if (!ItemStack.matches(before.getItem(i), after.getItem(i))) {
+                if (!sameItem(before.getItem(i), after.getItem(i), ops)) {
                     throw new IOException("Encoding changed mounted item at " + pos + " slot " + i);
                 }
             }
@@ -221,11 +303,8 @@ record CartPayload(MountedContraption contraption, Direction orientation) {
         }
     }
 
-    private static BlockPos position(CompoundTag tag, String key, DynamicOps<Tag> ops) throws IOException {
-        if (!(tag.get(key) instanceof IntArrayTag array) || array.size() != 3) {
-            throw new IOException("Expected a three-int position: " + key);
-        }
-        return read(tag, key, BlockPos.CODEC, ops);
+    private static boolean sameItem(ItemStack before, ItemStack after, DynamicOps<Tag> ops) throws IOException {
+        return MountedItemChecks.sameItem(before, after, ops);
     }
 
     private static <T> T read(CompoundTag tag, String key, Codec<T> codec, DynamicOps<Tag> ops) throws IOException {

@@ -1,0 +1,36 @@
+// Create's public API exposes types from libraries embedded in its release.
+// Use those exact versions for javac. The loader supplies them at runtime.
+configurations {
+    createRelease {
+        canBeConsumed = false
+        transitive = false
+    }
+}
+
+def libraries = layout.buildDirectory.dir('create-libraries')
+def extract = tasks.register('extractCreateLibraries', Sync) {
+    from({ zipTree(configurations.createRelease.singleFile) }) {
+        include 'META-INF/jarjar/flywheel-*.jar', 'META-INF/jarjar/Ponder-*.jar',
+                'META-INF/jarjar/ponder-*.jar', 'META-INF/jarjar/Registrate-*.jar',
+                'META-INF/jarjar/mixinextras-forge-*.jar'
+    }
+    into libraries
+}
+def mixinExtras = layout.buildDirectory.dir('mixinextras')
+def extractMixinExtras = tasks.register('extractMixinExtras', Sync) {
+    dependsOn extract
+    from({
+        fileTree(libraries).matching { include '**/mixinextras-forge-*.jar' }.files.collect { zipTree(it) }
+    }) {
+        include 'META-INF/jars/MixinExtras-*.jar'
+        eachFile { path = name }
+        includeEmptyDirs = false
+    }
+    into mixinExtras
+}
+
+dependencies {
+    compileOnly files({
+        files(fileTree(libraries.get()).matching { include '**/*.jar' }, fileTree(mixinExtras).matching { include '*.jar' })
+    }).builtBy(extract, extractMixinExtras)
+}

@@ -27,6 +27,8 @@ public final class CartStoreTest {
             roundTripAndExpiry(sandbox.resolve("world"));
             capacityAndRollback(sandbox.resolve("capacity"));
             admissionUnderPressure(sandbox.resolve("admission"));
+            coldAdmission(sandbox.resolve("cold"));
+            duplicateAdmission(sandbox.resolve("duplicate"));
             stringLimits();
             concurrentClose(sandbox.resolve("concurrent"));
             System.out.println("Passed: persistence, zero opens on warm reads, expiry, LRU, non-destructive admission, UTF limits, rollback, and session isolation");
@@ -180,6 +182,76 @@ public final class CartStoreTest {
                 check(expected.getMessage().contains("65535"), "Unclear UTF error");
             }
         }
+    }
+
+    private static void coldAdmission(Path world) throws IOException {
+        CartCache cache = new CartCache(256 * 1024, 1_000_000, () -> 0);
+        CartStore store = new CartStore(world, cache);
+        UUID[] hot = new UUID[6];
+        for (int i = 0; i < hot.length; i++) {
+            hot[i] = store.write(out -> out.write(new byte[32 * 1024]));
+            Files.delete(record(world, hot[i]));
+        }
+        long initial = cache.allocatedBytes();
+        byte[] data = new byte[220 * 1024];
+        new java.util.Random(42).nextBytes(data);
+        UUID bad = UUID.randomUUID();
+        var gzip = new java.io.ByteArrayOutputStream();
+        try (var out = new GZIPOutputStream(gzip)) {
+            out.write(data);
+        }
+        byte[] corrupt = gzip.toByteArray();
+        corrupt[corrupt.length - 8] ^= 1;
+        Files.write(record(world, bad), corrupt);
+        try {
+            store.read(bad, CartStoreTest::decompress);
+            throw new AssertionError("Bad CRC accepted");
+        } catch (java.util.zip.ZipException expected) {
+            check(cache.allocatedBytes() == initial, "Corrupt cold read evicted hot records");
+        }
+        UUID large = UUID.randomUUID();
+        Files.write(record(world, large), data);
+        check(Arrays.equals(store.read(large, InputStream::readAllBytes), data), "Streaming under pressure lost bytes");
+        check(cache.allocatedBytes() == initial, "Speculative read displaced the working set");
+        UUID small = UUID.randomUUID();
+        byte[] smallData = Arrays.copyOf(data, 64 * 1024);
+        Files.write(record(world, small), smallData);
+        check(store.read(small, InputStream::read) == (data[0] & 255), "First byte mismatch");
+        try {
+            store.read(small, stream -> {
+                stream.readAllBytes();
+                throw new IOException("Invalid contents");
+            });
+            throw new AssertionError("Invalid payload accepted");
+        } catch (IOException expected) {
+            check("Invalid contents".equals(expected.getMessage()), "Unexpected file failure");
+        }
+        check(cache.allocatedBytes() == initial, "Incomplete or rejected small read displaced hot records");
+        for (UUID id : hot) check(store.read(id, InputStream::read) == 0, "Lost hot record");
+        check(Arrays.equals(smallData, store.read(small, InputStream::readAllBytes)), "Small cold read lost bytes");
+        Files.delete(record(world, small));
+        check(Arrays.equals(smallData, store.read(small, InputStream::readAllBytes)), "Verified small read did not enter LRU");
+        expectMissing(store, hot[0]);
+        store.close();
+        check(cache.allocatedBytes() == 0, "Cold read leaked its buffer");
+    }
+
+    private static void duplicateAdmission(Path world) throws IOException {
+        var cache = new CartCache(3000, 1_000_000, () -> 0);
+        var store = new CartStore(world, cache);
+        store.write(out -> out.write(1));
+        UUID hot = store.write(out -> out.write(2));
+        Files.delete(record(world, hot));
+        UUID cold = UUID.randomUUID();
+        Files.write(record(world, cold), new byte[]{3});
+        // Deterministically finish a second cold read before the first decoder returns.
+        int first = store.read(cold, in -> {
+            check(store.read(cold, InputStream::read) == 3, "Second cold read changed bytes");
+            return in.read();
+        });
+        check(first == 3 && store.read(hot, InputStream::read) == 2, "Duplicate admission displaced another record");
+        store.close();
+        check(cache.allocatedBytes() == 0, "Duplicate admission leaked a buffer");
     }
 
     private static void concurrentClose(Path world) throws Exception {

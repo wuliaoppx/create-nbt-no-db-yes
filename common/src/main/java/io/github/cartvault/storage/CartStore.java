@@ -2,6 +2,8 @@ package io.github.cartvault.storage;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayInputStream;
+import java.io.EOFException;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -78,7 +80,7 @@ public final class CartStore {
 
         // A failed publication must not return a UUID or evict committed cache entries.
         Path temporaryFile = Files.createTempFile(directory, id.toString(), ".tmp");
-        try (var capture = cache.new Capture(this, false)) {
+        try (var capture = cache.new Capture(this)) {
             RecordOutput stream;
             long length;
             try (FileChannel channel = FileChannel.open(temporaryFile, StandardOpenOption.WRITE)) {
@@ -99,10 +101,7 @@ public final class CartStore {
             } else if (cache.mightFit(length) && stream.hasCompleteBuffer(length)) {
                 // Under pressure a small write can still enter the LRU after the move,
                 // without opening the file again. Larger writes warm on a later read.
-                try (var committed = cache.new Capture(this, true)) {
-                    stream.copyTo(committed);
-                    committed.publish(id, length);
-                }
+                stream.admit(cache, this, id);
             }
             return id;
         } catch (IOException | RuntimeException failure) {
@@ -160,8 +159,8 @@ public final class CartStore {
             return length == lastBatch;
         }
 
-        void copyTo(CartCache.Capture committed) {
-            committed.append(buf, 0, lastBatch);
+        void admit(CartCache cache, CartStore store, UUID id) {
+            cache.admit(store, id, buf, lastBatch);
         }
     }
 
@@ -180,13 +179,25 @@ public final class CartStore {
 
         try (FileChannel file = FileChannel.open(entryPath(id), StandardOpenOption.READ)) {
             long length = file.size();
-            InputStream stream = new BufferedInputStream(Channels.newInputStream(file),
-                (int) Math.min(IO_BUFFER, Math.max(1, length)));
-            if (!cache.mightFit(length)) {
+            InputStream source = Channels.newInputStream(file);
+            // Reuse the space normally taken by the I/O buffer. Do not allocate
+            // a second record-sized array or evict anything before validation.
+            if (length <= IO_BUFFER && cache.mightFit(length)) {
+                byte[] bytes = new byte[(int) length];
+                if (source.readNBytes(bytes, 0, bytes.length) != length || file.size() != length) {
+                    throw new EOFException("Minecart record changed while reading " + id);
+                }
+                var input = new ByteArrayInputStream(bytes);
+                T result = reader.read(input);
+                if (input.available() == 0) cache.admit(this, id, bytes, bytes.length);
+                return result;
+            }
+            InputStream stream = new BufferedInputStream(source, (int) Math.min(IO_BUFFER, Math.max(1, length)));
+            if (!cache.hasSpareSpace(length)) {
                 return reader.read(stream);
             }
 
-            try (var capture = cache.new Capture(this, true)) {
+            try (var capture = cache.new Capture(this)) {
                 T result = reader.read(new FilterInputStream(stream) {
                     @Override
                     public boolean markSupported() {

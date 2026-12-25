@@ -2,6 +2,7 @@ package io.github.cartvault.fabric.mixin;
 
 import com.llamalad7.mixinextras.sugar.Local;
 import io.github.cartvault.fabric.CartPlacement;
+import io.github.cartvault.fabric.PlacementSource;
 import net.minecraft.core.Direction;
 import net.minecraft.core.dispenser.BlockSource;
 import net.minecraft.world.entity.vehicle.minecart.AbstractMinecart;
@@ -17,8 +18,9 @@ abstract class MinecartDispenserBehaviorMixin {
         "Lnet/minecraft/server/level/ServerLevel;addFreshEntity(Lnet/minecraft/world/entity/Entity;)Z"))
     private void cartVault$dispense(BlockSource source, ItemStack item, CallbackInfoReturnable<ItemStack> callback,
         @Local AbstractMinecart cart, @Local Direction facing) {
-        if (CartPlacement.place(source.level(), item, cart, facing) != CartPlacement.UNMANAGED) {
-            callback.setReturnValue(item);
+        PlacementSource input = PlacementSource.dispenser(item, source);
+        if (CartPlacement.place(source.level(), input, cart, facing) != CartPlacement.UNMANAGED) {
+            callback.setReturnValue(input.remainder());
         }
     }
 }

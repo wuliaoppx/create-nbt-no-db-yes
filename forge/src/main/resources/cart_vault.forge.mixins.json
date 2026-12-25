@@ -4,6 +4,19 @@
   "package": "io.github.cartvault.forge.mixin",
   "compatibilityLevel": "JAVA_17",
   "refmap": "cart_vault.forge.refmap.json",
-  "mixins": ["MinecartContraptionItemMixin", "MinecartDispenserMixin"],
+  "mixins": [
+    "MinecartContraptionItemMixin",
+    "MinecartDispenserMixin",
+    "ProvisionalAssemblyMixin",
+    "CartAssemblerMixin",
+    "MountedPassengerMixin",
+    "MultiblockAccessor",
+    "FurnaceFuelAccessor",
+    "RotatedTankMixin",
+    "PortableFluidInterfaceMixin",
+    "MinecartCouplingItemMixin",
+    "UnsafeMinecartRemovalMixin",
+    "UnsafeMinecartDamageMixin"
+  ],
   "injectors": { "defaultRequire": 1 }
 }

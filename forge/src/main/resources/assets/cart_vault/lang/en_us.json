@@ -1,5 +1,9 @@
 {
   "cart_vault.inventory_full": "Free an inventory slot before picking up this minecart contraption.",
+  "cart_vault.chest_not_empty": "Empty the minecart's own chest before picking up the contraption.",
+  "cart_vault.bearing_attached": "Disassemble the attached bearing contraption before pickup.",
+  "cart_vault.source_changed": "The item or its slot changed. Minecart placement was canceled.",
+  "cart_vault.unsafe_landing": "Cannot safely disassemble here. Check height, orientation and storage capacity. The item was kept.",
   "cart_vault.pickup_failed": "Could not safely save this contraption. The minecart was not picked up.",
   "cart_vault.delivery_failed": "Could not deliver the contraption item. The minecart was not picked up.",
   "cart_vault.missing_payload": "Could not read this contraption from the world save. The item was kept.",
