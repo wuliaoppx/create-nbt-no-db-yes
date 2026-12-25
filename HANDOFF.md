@@ -43,6 +43,7 @@
 | Forge 隔离服 | 最终同源码回归 103/103 GameTests，见 [Forge 日志](build/verification/final-forge-20261225/forge-server.log)。 |
 | NeoForge 隔离服 | 最终同源码回归 117/117 GameTests，见 [NeoForge 日志](build/verification/final-neoforge-20261225/neoforge-build.log)。 |
 | Fabric 隔离服 | 最终同源码回归 188 个具名通过标记，并以唯一 `CART_VAULT_SMOKE_PASS` 收尾，见 [Fabric 日志](build/verification/final-fabric-20261225/fabric-server.log)。 |
+| Fabric 旧 deployer 记录 | 0.2.1 stale-hand/empty-inventory 夹具在手持和发射器路径都安全拒绝，原记录 SHA-256 不变；见 [兼容回放日志](build/verification/handoff-compat-20261225b/fabric-server.log)。 |
 | Python 工具 | 只读 NBT 工具回归 5/5。 |
 | Fabric 固定存储接口 | 两种摆放顺序和写盘失败后重试均为收货 16 个、拆车 33 个铁锭，合计等于原有的 49 个。重试成功后，旧接口引用取出和插入均为 0。[常规](build/fix23/live/run-h2htwonp/live.log#L99) · [反序](build/fix23/live/run-h2htwonp/liveReverse.log#L99) · [失败后重试](build/fix23/live/run-h2htwonp/liveRetry.log#L106) |
 | Fabric 模拟玩家 | 当时的候选 JAR 在有、无 Fabric API 的两套专服各通过 5 个场景，走服务端交互包处理。测试玩家由探针控制。[有 API](build/fix23/opt/candidate23/api.log) · [无 API](build/fix23/opt/candidate23/noapi.log) |
@@ -79,6 +80,6 @@ python tools/verify.py fabric --fabric-server "Fabric测试服目录" --fabric-c
 
 ## 收尾状态
 
-1. 最终三端回归（Forge 103、NeoForge 117、Fabric 188）、Python 工具测试（5/5）和 Fabric 跨 JVM 冷恢复均通过；结论限于隔离用例，不外推到所有第三方模组或强制移除路径。
+1. 最终三端回归（Forge 103、NeoForge 117、Fabric 188）、Python 工具测试（5/5）、Fabric 跨 JVM 冷恢复和 0.2.1 stale-hand/empty-inventory 旧档回放均通过；结论限于隔离用例，不外推到所有第三方模组或强制移除路径。
 2. 已按最终 production JAR 更新 `build/release/0.2.3/`、SHA-256 与验证摘要；只收录三端 production JAR，排除 smoke、gametest、unobfuscated 包并保留 [0.2.2 归档](build/release/0.2.2/)。
 3. 用户明确授权提交并推送 GitHub；不创建 GitHub Release，也不在日常世界部署。
