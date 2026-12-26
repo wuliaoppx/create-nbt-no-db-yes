@@ -115,7 +115,9 @@ abstract class MinecartContraptionItemMixin {
 
     @Unique
     private static boolean cartVault$canPickup(Player player, AbstractMinecart cart, OrientedContraptionEntity assembly) {
-        if (CartPlacement.isPending(assembly) || !cart.isAlive() || !assembly.isAlive() || assembly.getVehicle() != cart) {
+        if (CartPlacement.isPending(assembly) || CartPlacement.approvedDisassembly(assembly)
+            || CartPlacement.hasUnsafeContraptionCoupling(cart)
+            || !cart.isAlive() || !assembly.isAlive() || assembly.getVehicle() != cart) {
             player.sendOverlayMessage(Component.translatableWithFallback("cart_vault.delivery_failed",
                 "Could not deliver the minecart contraption to your inventory.").withStyle(ChatFormatting.RED));
             return false;
@@ -147,7 +149,7 @@ abstract class MinecartContraptionItemMixin {
             }
         }
         // Mirror Fly's onEntityInitialize: a linked child exists even before its first ride.
-        return assembly.tickCount == 0 && !assembly.level().getEntitiesOfClass(OrientedContraptionEntity.class,
+        return !assembly.level().getEntitiesOfClass(OrientedContraptionEntity.class,
             assembly.getBoundingBox().inflate(1), child -> child != assembly && child.isAlive()
                 && parent.getBearingPosOf(child.getUUID()) != null).isEmpty();
     }

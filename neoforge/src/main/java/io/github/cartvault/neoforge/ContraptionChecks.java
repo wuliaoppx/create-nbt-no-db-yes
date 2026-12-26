@@ -32,6 +32,7 @@ import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
@@ -139,7 +140,7 @@ final class ContraptionChecks {
                     if (data.contains("Owner") && !data.hasUUID("Owner")) {
                         throw new IOException("Invalid deployer owner at " + block.pos());
                     }
-                    checkHeldItem(level, data, context.getCompound("Data").get("HeldItem"), block.pos());
+                    checkDeployer(level, data, context.getCompound("Data").get("HeldItem"), block.pos());
                 } else if (behaviour instanceof RollerMovementBehaviour) {
                     // Create indexes the three RollingMode values directly, defaulting to zero.
                     Tag value = data.get("ScrollValue");
@@ -178,67 +179,53 @@ final class ContraptionChecks {
         }
     }
 
-    private static void checkHeldItem(ServerLevel level, CompoundTag blockData, Tag held, BlockPos pos) throws IOException {
+    private static void checkDeployer(ServerLevel level, CompoundTag data, Tag held, BlockPos pos) throws IOException {
         var ops = level.registryAccess().createSerializationContext(NbtOps.INSTANCE);
-        // Missing means use Inventory; saveOptional writes an empty compound for a known empty hand.
-        if (held == null || held instanceof CompoundTag empty && empty.isEmpty()) {
-            checkInventoryHand(blockData, ItemStack.EMPTY, held != null, ops, pos);
+        for (Tag entry : compounds(data, "Overflow")) {
+            deployerStack(entry, true, ops, pos);
+        }
+        ItemStack hand = held == null ? ItemStack.EMPTY : deployerStack(held, true, ops, pos);
+        if (!data.contains("Inventory")) {
             return;
         }
-        var item = ItemStack.CODEC.parse(ops, held).getOrThrow(IOException::new);
-        var encoded = ItemStack.CODEC.encodeStart(ops, item).getOrThrow(IOException::new);
-        // The codec defaults both missing and malformed counts to one. Only omission is intentional.
-        if (held instanceof CompoundTag tag && !tag.contains("count") && item.getCount() == 1
-            && encoded instanceof CompoundTag copy) {
-            copy.remove("count");
-        }
-        if (item.isEmpty() || !held.equals(encoded)) {
-            throw new IOException("Invalid or lossy deployer HeldItem at " + pos);
-        }
-        checkInventoryHand(blockData, item, true, ops, pos);
-    }
-
-    private static void checkInventoryHand(CompoundTag blockData, ItemStack held, boolean heldPresent,
-                                           DynamicOps<Tag> ops,
-                                           BlockPos pos) throws IOException {
-        if (!blockData.contains("Inventory")) {
-            return; // Moving actors and old records may only carry one side of the hand state.
-        }
-        ListTag inventory = compounds(blockData, "Inventory");
-        CompoundTag hand = null;
-        for (Tag element : inventory) {
-            CompoundTag slot = (CompoundTag) element;
+        ItemStack inventoryHand = ItemStack.EMPTY;
+        var used = new HashSet<Integer>();
+        for (Tag entry : compounds(data, "Inventory")) {
+            CompoundTag slot = (CompoundTag) entry;
             if (!slot.contains("Slot", Tag.TAG_BYTE)) {
                 throw new IOException("Invalid deployer inventory slot at " + pos);
             }
-            if (slot.getByte("Slot") != 0) {
-                continue;
+            int number = Byte.toUnsignedInt(slot.getByte("Slot"));
+            boolean valid = number < Inventory.INVENTORY_SIZE || number >= 100 && number < 104 || number == 150;
+            if (!valid || !used.add(number)) {
+                throw new IOException("Invalid or duplicate deployer inventory slot " + number + " at " + pos);
             }
-            if (hand != null) {
-                throw new IOException("Duplicate deployer hand slot at " + pos);
-            }
-            hand = slot.copy();
-            hand.remove("Slot");
-        }
-        if (!heldPresent) {
-            return; // Older stopped records can have the full inventory without HeldItem.
-        }
-        ItemStack inventoryHand = ItemStack.EMPTY;
-        if (hand != null) {
-            inventoryHand = ItemStack.CODEC.parse(ops, hand).getOrThrow(IOException::new);
-            var encoded = ItemStack.CODEC.encodeStart(ops, inventoryHand).getOrThrow(IOException::new);
-            if (hand instanceof CompoundTag tag && !tag.contains("count") && inventoryHand.getCount() == 1
-                && encoded instanceof CompoundTag copy) {
-                copy.remove("count");
-            }
-            if (inventoryHand.isEmpty() || !hand.equals(encoded)) {
-                throw new IOException("Invalid or lossy deployer inventory hand at " + pos);
+            CompoundTag stack = slot.copy();
+            stack.remove("Slot");
+            ItemStack item = deployerStack(stack, false, ops, pos);
+            if (number == 0) {
+                inventoryHand = item;
             }
         }
-        if (held.isEmpty() != inventoryHand.isEmpty()
-            || !held.isEmpty() && !MountedItemChecks.sameItem(held, inventoryHand, ops)) {
+        if (held != null && !MountedItemChecks.sameItem(hand, inventoryHand, ops)) {
             throw new IOException("Conflicting deployer HeldItem and Inventory hand at " + pos);
         }
+    }
+
+    private static ItemStack deployerStack(Tag tag, boolean optional, DynamicOps<Tag> ops, BlockPos pos) throws IOException {
+        if (optional && tag instanceof CompoundTag empty && empty.isEmpty()) {
+            return ItemStack.EMPTY;
+        }
+        var item = ItemStack.CODEC.parse(ops, tag).getOrThrow(IOException::new);
+        var encoded = ItemStack.CODEC.encodeStart(ops, item).getOrThrow(IOException::new);
+        if (tag instanceof CompoundTag data && !data.contains("count") && item.getCount() == 1
+            && encoded instanceof CompoundTag copy) {
+            copy.remove("count");
+        }
+        if (item.isEmpty() || !tag.equals(encoded)) {
+            throw new IOException("Invalid or lossy deployer item at " + pos);
+        }
+        return item;
     }
 
     private static CompoundTag requiredData(StructureBlockInfo block) throws IOException {

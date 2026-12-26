@@ -46,14 +46,16 @@ def check_scenarios(platform, text, log):
             compact-pickup-pickup-removal-exhausted-retry bearing-before-after-tick
             rollback-spoofed-reference-preserved pickup-reference-stack-normalized
             pickup-cleared-reference-restored
-            bearing-child-boundary
+            bearing-child-boundary bearing-child-mount-refused disassembly-reentrant-stop
+            deployer-inventory-only deployer-overflow-restored deployer-running-inventory-reload
+            coupling-wrench-primary coupling-wrench-secondary
             bearing-child-fluid-safety
             bearing-child-tank-drain-halfturn bearing-child-tank-empty-halfturn bearing-child-tank-fill-halfturn
             nested-item-components
             shulker-toolbox-slot-5 shulker-toolbox-slot-2-count-2 bundle-toolbox-order
             linked-controller-frequency-slot-5
             drill-active-breaker-resume
-            unsafe-height-pickup pickup-stop-once pickup-reentrant-stop pickup-removal-retry pickup-removal-exhausted-retry
+            unsafe-height-pickup unsafe-chest-cart-keeps-contents pickup-stop-once pickup-reentrant-stop pickup-removal-retry pickup-removal-exhausted-retry
             chest-base-loaded-rejected chest-base-empty-retry furnace-base-fuel drill-save-reload roller-save-reload
             deployer-saved-cleared deployer-saved-held toolbox-filled-filtered-empty dispenser-9-slots
             dropper-9-slots shulker-27-slots vault-shrink-empty-tail vault-capacity-retry vault-expand tank-fill-north
@@ -84,6 +86,9 @@ def check_scenarios(platform, text, log):
             dispenser-missing-storage dispenser-short-inventory dropper-missing-storage dropper-short-inventory
             shulker-missing-storage shulker-short-inventory vault-missing-storage vault-shrink-occupied tank-missing-part'''.split())
         both.update(('deployer-old-stale-hand', 'deployer-held-count-conflict'))
+        both.update('''deployer-inventory-unknown-main deployer-inventory-unknown-extra
+            deployer-inventory-duplicate-extra deployer-inventory-out-of-range deployer-inventory-bad-slot
+            deployer-inventory-bad-count deployer-inventory-duplicate-hand deployer-overflow-unknown-item'''.split())
         if os.environ.get('CART_VAULT_HANDOFF'):
             both.add('old-empty-inventory-with-stale-hand')
         for route in ('HAND', 'DISPENSER'):

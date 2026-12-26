@@ -7,6 +7,8 @@ import com.zurrtum.create.content.contraptions.OrientedContraptionEntity;
 import com.zurrtum.create.content.contraptions.actors.psi.PortableStorageInterfaceMovement;
 import com.zurrtum.create.content.kinetics.base.BlockBreakingMovementBehaviour;
 import com.zurrtum.create.content.contraptions.mounted.MinecartContraptionItem;
+import com.zurrtum.create.content.contraptions.minecart.capability.CapabilityMinecartController;
+import com.zurrtum.create.content.contraptions.minecart.capability.MinecartController;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.IntTag;
@@ -24,6 +26,7 @@ import java.nio.file.NoSuchFileException;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /** One server-side commit point for hand and dispenser placements. */
@@ -35,7 +38,7 @@ public enum CartPlacement {
     private static final Map<Entity, Boolean> PENDING = Collections.synchronizedMap(new IdentityHashMap<>());
     private static final Map<Entity, Boolean> PICKUP_REMOVALS = Collections.synchronizedMap(new IdentityHashMap<>());
     private static final Map<Entity, PickupTransaction> PICKUP_IN_PROGRESS = Collections.synchronizedMap(new IdentityHashMap<>());
-    private static final Map<Entity, Integer> APPROVED_DISASSEMBLY = Collections.synchronizedMap(new IdentityHashMap<>());
+    private static final Set<Entity> DISASSEMBLING = Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
 
     private static final class PickupTransaction {
         private final Entity cart;
@@ -57,16 +60,17 @@ public enum CartPlacement {
         if (pending != null) {
             return PENDING.replace(pending, true) != null;
         }
-        if (approvedDisassembly(assembly)) {
-            approveDisassembly(assembly);
-            return false;
-        }
-        OrientedContraptionEntity root = mountedRoot(assembly);
-        if (!(root == null ? LandingChecks.safe(assembly) : LandingChecks.safe(root))) {
+        if (DISASSEMBLING.contains(assembly) || PICKUP_IN_PROGRESS.containsKey(assembly)) {
             return true;
         }
-        approveDisassembly(assembly);
-        return false;
+        OrientedContraptionEntity root = mountedRoot(assembly);
+        if (root != null && PICKUP_IN_PROGRESS.containsKey(root)) {
+            return true;
+        }
+        if (!approvedDisassembly(assembly) && !LandingChecks.safe(root == null ? assembly : root)) {
+            return true;
+        }
+        return !DISASSEMBLING.add(assembly);
     }
 
     public static boolean isPending(Entity assembly) {
@@ -96,11 +100,14 @@ public enum CartPlacement {
     }
 
     public static boolean shouldPreserveUnsafeMountedPair(AbstractMinecart cart) {
-        if (!cart.isAlive() || !(cart.getFirstPassenger() instanceof OrientedContraptionEntity assembly)
-            || assembly.getVehicle() != cart || isPending(assembly) || approvedDisassembly(assembly)) {
+        if (!cart.isAlive()) {
             return false;
         }
-        return !LandingChecks.safe(assembly);
+        if (cart.getFirstPassenger() instanceof OrientedContraptionEntity assembly && assembly.getVehicle() == cart
+            && !isPending(assembly) && !approvedDisassembly(assembly) && !LandingChecks.safe(assembly)) {
+            return true;
+        }
+        return hasUnsafeContraptionCoupling(cart);
     }
 
     public static boolean shouldPreserveUnsafeMountedAssembly(Entity entity) {
@@ -113,33 +120,54 @@ public enum CartPlacement {
     }
 
     public static void finishDisassembly(Entity entity) {
-        synchronized (APPROVED_DISASSEMBLY) {
-            Integer depth = APPROVED_DISASSEMBLY.get(entity);
-            if (depth == null || depth <= 1) {
-                APPROVED_DISASSEMBLY.remove(entity);
-            } else {
-                APPROVED_DISASSEMBLY.put(entity, depth - 1);
-            }
-        }
+        DISASSEMBLING.remove(entity);
     }
 
-    private static void approveDisassembly(Entity entity) {
-        synchronized (APPROVED_DISASSEMBLY) {
-            APPROVED_DISASSEMBLY.merge(entity, 1, Integer::sum);
-        }
-    }
-
-    private static boolean approvedDisassembly(Entity entity) {
+    public static boolean approvedDisassembly(Entity entity) {
         Map<Entity, Boolean> visited = new IdentityHashMap<>();
-        synchronized (APPROVED_DISASSEMBLY) {
-            while (entity != null && visited.put(entity, true) == null) {
-                if (APPROVED_DISASSEMBLY.containsKey(entity)) {
-                    return true;
-                }
-                entity = entity instanceof OrientedContraptionEntity assembly ? assembly.getVehicle() : null;
+        while (entity != null && visited.put(entity, true) == null) {
+            if (DISASSEMBLING.contains(entity)) {
+                return true;
             }
+            entity = entity instanceof OrientedContraptionEntity assembly ? assembly.getVehicle() : null;
+        }
+        return false;
+    }
+
+    public static boolean isDisassemblyApproved(Entity entity) {
+        return approvedDisassembly(entity);
+    }
+
+    public static boolean hasUnsafeContraptionCoupling(AbstractMinecart cart) {
+        MinecartController controller = CapabilityMinecartController.getIfPresent(cart.level(), cart.getUUID());
+        if (controller == null) {
             return false;
         }
+        for (boolean forward : new boolean[] {true, false}) {
+            UUID coupledId = controller.getCoupledCart(forward);
+            if (coupledId == null) {
+                continue;
+            }
+            MinecartController coupled = CapabilityMinecartController.getIfPresent(cart.level(), coupledId);
+            if (coupled != null && (controller.hasContraptionCoupling(forward) || coupled.hasContraptionCoupling(!forward))
+                && (hasUnsafeAssembly(controller) || hasUnsafeAssembly(coupled))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasUnsafeAssembly(MinecartController controller) {
+        AbstractMinecart cart = controller.cart();
+        if (cart == null) {
+            return false;
+        }
+        for (Entity passenger : cart.getPassengers()) {
+            if (passenger instanceof OrientedContraptionEntity assembly && !LandingChecks.safe(assembly)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static void allowPickupRemoval(OrientedContraptionEntity assembly) {
@@ -171,6 +199,15 @@ public enum CartPlacement {
 
     public static boolean isPickupInProgress(OrientedContraptionEntity assembly) {
         return PICKUP_IN_PROGRESS.containsKey(assembly);
+    }
+
+    public static boolean shouldPreservePickupMount(Entity entity) {
+        if (PICKUP_IN_PROGRESS.isEmpty() || !entity.isAlive()) {
+            return false;
+        }
+        OrientedContraptionEntity root = mountedRoot(entity);
+        return root != null && root.isAlive() && root.getVehicle() instanceof AbstractMinecart cart && cart.isAlive()
+            && PICKUP_IN_PROGRESS.containsKey(root) && !PENDING.containsKey(root);
     }
 
     public static void finishPickup(OrientedContraptionEntity assembly) {

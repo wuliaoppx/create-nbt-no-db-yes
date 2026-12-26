@@ -16,7 +16,7 @@ abstract class MountedPassengerMixin {
     @Inject(method = {"stopRiding", "m_8127_"}, at = @At("HEAD"), cancellable = true)
     private void cartVault$keepMounted(CallbackInfo callback) {
         var assembly = (OrientedContraptionEntity) (Object) this;
-        if (CartTransfer.shouldPreserveUnsafeMountedAssembly(assembly)) {
+        if (CartTransfer.shouldPreservePickupMount(assembly) || CartTransfer.shouldPreserveUnsafeMountedAssembly(assembly)) {
             callback.cancel();
         }
     }

@@ -4,6 +4,7 @@
   "compatibilityLevel": "JAVA_25",
   "mixins": [
     "MinecartContraptionItemMixin",
+    "MinecartCouplingInteractionMixin",
     "MinecartDispenserBehaviorMixin",
     "ProvisionalAssemblyMixin",
     "ContraptionActorStopAccessor",
@@ -13,10 +14,12 @@
     "DeployerMovingInteractionMixin",
     "PortableInterfaceMixin",
     "UnsafeMinecartRemovalMixin",
+    "UnsafeMinecartContainerMixin",
     "UnsafeMinecartDamageMixin",
     "FurnaceFuelAccessor",
     "RotatedTankMixin",
     "DeployerHeldItemMixin",
+    "RunningDeployerInventoryMixin",
     "MinecraftServerMixin"
   ],
   "injectors": {

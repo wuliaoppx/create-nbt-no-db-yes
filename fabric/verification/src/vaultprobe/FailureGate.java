@@ -7,7 +7,7 @@ import net.minecraft.world.entity.vehicle.minecart.AbstractMinecart;
 
 /** Only intercept the synchronous operation under test, never world setup or subsequent cases. */
 public final class FailureGate {
-    enum Point { CART, MOUNT, ASSEMBLY, REMOVE_BASE, MOVE_SOURCE, MOVE_SOURCE_LEAVE_ONCE,
+    enum Point { CART, MOUNT, BEARING_MOUNT, ASSEMBLY, REMOVE_BASE, MOVE_SOURCE, MOVE_SOURCE_LEAVE_ONCE,
         THROW_AFTER_ASSEMBLY, PICKUP_REMOVE, PICKUP_REMOVE_TWICE, PICKUP_INFLATE_STACK,
         PICKUP_CLEAR_REFERENCE, DROP, NO_SPAWN }
 
@@ -45,9 +45,12 @@ public final class FailureGate {
     }
 
     public static boolean rejectMount(Entity rider, Entity vehicle) {
-        return ACTIVE.isBound() && ACTIVE.get().point == Point.MOUNT
-            && rider instanceof OrientedContraptionEntity && vehicle instanceof AbstractMinecart
-            && ACTIVE.get().firstHit();
+        if (!ACTIVE.isBound() || !(rider instanceof OrientedContraptionEntity)) {
+            return false;
+        }
+        var gate = ACTIVE.get();
+        return (gate.point == Point.MOUNT && vehicle instanceof AbstractMinecart
+            || gate.point == Point.BEARING_MOUNT && vehicle instanceof OrientedContraptionEntity) && gate.firstHit();
     }
 
     public static boolean rejectSpawn(Entity entity) {
@@ -78,7 +81,7 @@ public final class FailureGate {
                 yield false;
             }
             case DROP -> entity instanceof ItemEntity && gate.firstHit();
-            case MOUNT, THROW_AFTER_ASSEMBLY, PICKUP_REMOVE, PICKUP_REMOVE_TWICE, PICKUP_INFLATE_STACK,
+            case MOUNT, BEARING_MOUNT, THROW_AFTER_ASSEMBLY, PICKUP_REMOVE, PICKUP_REMOVE_TWICE, PICKUP_INFLATE_STACK,
                 PICKUP_CLEAR_REFERENCE -> false;
         };
     }

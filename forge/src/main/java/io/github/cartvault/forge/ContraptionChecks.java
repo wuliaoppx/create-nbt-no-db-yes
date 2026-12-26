@@ -29,6 +29,7 @@ import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
@@ -135,7 +136,7 @@ final class ContraptionChecks {
                     if (data.contains("Owner") && !data.hasUUID("Owner")) {
                         throw new IOException("Invalid deployer owner at " + block.pos());
                     }
-                    checkHeldItem(data, context.getCompound("Data").get("HeldItem"), block.pos());
+                    checkDeployer(data, context.getCompound("Data").get("HeldItem"), block.pos());
                 } else if (behaviour instanceof RollerMovementBehaviour) {
                     // Create indexes the three RollingMode values directly, defaulting to zero.
                     Tag value = data.get("ScrollValue");
@@ -183,66 +184,50 @@ final class ContraptionChecks {
         }
     }
 
-    // An absent hand leaves the fake player's Inventory intact; a broken one overwrites it with EMPTY.
-    private static void checkHeldItem(CompoundTag blockData, Tag held, BlockPos pos) throws IOException {
-        ItemStack heldItem = ItemStack.EMPTY;
-        if (held == null) {
-            checkInventoryHand(blockData, heldItem, false, pos);
+    private static void checkDeployer(CompoundTag data, Tag held, BlockPos pos) throws IOException {
+        for (Tag entry : compounds(data, "Overflow")) {
+            deployerStack(entry, true, pos);
+        }
+        ItemStack hand = held == null ? ItemStack.EMPTY : deployerStack(held, true, pos);
+        if (!data.contains("Inventory")) {
             return;
         }
-        if (held instanceof CompoundTag tag) {
-            // Forge serializeNBT writes air at zero count, possibly with a consumed stack's old tag.
-            if ("minecraft:air".equals(tag.getString("id")) && tag.contains("Count", Tag.TAG_BYTE)
-                && tag.getByte("Count") == 0) {
-                checkInventoryHand(blockData, heldItem, true, pos);
-                return;
-            }
-            ItemStack item = ItemStack.of(tag.copy()); // Item loaders may normalize their input in place.
-            if (!item.isEmpty() && tag.equals(item.serializeNBT())) {
-                heldItem = item;
-            } else {
-                throw new IOException("Invalid or lossy deployer HeldItem at " + pos);
-            }
-        } else {
-            throw new IOException("Invalid or lossy deployer HeldItem at " + pos);
-        }
-        checkInventoryHand(blockData, heldItem, true, pos);
-    }
-
-    private static void checkInventoryHand(CompoundTag blockData, ItemStack held, boolean heldPresent,
-                                           BlockPos pos) throws IOException {
-        if (!blockData.contains("Inventory")) {
-            return; // Moving actors and old records may only carry one side of the hand state.
-        }
-        ListTag inventory = compounds(blockData, "Inventory");
-        CompoundTag hand = null;
-        for (Tag element : inventory) {
-            CompoundTag slot = (CompoundTag) element;
+        ItemStack inventoryHand = ItemStack.EMPTY;
+        var used = new HashSet<Integer>();
+        for (Tag entry : compounds(data, "Inventory")) {
+            CompoundTag slot = (CompoundTag) entry;
             if (!slot.contains("Slot", Tag.TAG_BYTE)) {
                 throw new IOException("Invalid deployer inventory slot at " + pos);
             }
-            if (slot.getByte("Slot") != 0) {
-                continue;
+            int number = Byte.toUnsignedInt(slot.getByte("Slot"));
+            boolean valid = number < Inventory.INVENTORY_SIZE || number >= 100 && number < 104 || number == 150;
+            if (!valid || !used.add(number)) {
+                throw new IOException("Invalid or duplicate deployer inventory slot " + number + " at " + pos);
             }
-            if (hand != null) {
-                throw new IOException("Duplicate deployer hand slot at " + pos);
-            }
-            hand = slot.copy();
-            hand.remove("Slot");
-        }
-        if (!heldPresent) {
-            return; // Older stopped records can have the full inventory without HeldItem.
-        }
-        ItemStack inventoryHand = ItemStack.EMPTY;
-        if (hand != null) {
-            inventoryHand = ItemStack.of(hand.copy());
-            if (inventoryHand.isEmpty() || !hand.equals(inventoryHand.serializeNBT())) {
-                throw new IOException("Invalid or lossy deployer inventory hand at " + pos);
+            CompoundTag stack = slot.copy();
+            stack.remove("Slot");
+            ItemStack item = deployerStack(stack, false, pos);
+            if (number == 0) {
+                inventoryHand = item;
             }
         }
-        if (!ItemStack.matches(held, inventoryHand)) {
+        if (held != null && !ItemStack.matches(hand, inventoryHand)) {
             throw new IOException("Conflicting deployer HeldItem and Inventory hand at " + pos);
         }
+    }
+
+    private static ItemStack deployerStack(Tag tag, boolean optional, BlockPos pos) throws IOException {
+        if (tag instanceof CompoundTag data) {
+            if (optional && "minecraft:air".equals(data.getString("id")) && data.contains("Count", Tag.TAG_BYTE)
+                && data.getByte("Count") == 0) {
+                return ItemStack.EMPTY;
+            }
+            ItemStack item = ItemStack.of(data.copy());
+            if (!item.isEmpty() && data.equals(item.serializeNBT())) {
+                return item;
+            }
+        }
+        throw new IOException("Invalid or lossy deployer item at " + pos);
     }
 
     private static CompoundTag requiredData(StructureBlockInfo block) throws IOException {

@@ -1,6 +1,6 @@
 # Create:NBT No！DB Yes！项目交接
 
-**交接快照：2026-12-26。** 基于已推送的 0.2.4，本轮新增背包引用恢复快照，三端版本提升至 **0.2.5**。用户明确授权完成测试后提交并推送 GitHub；不创建 GitHub Release，也不在日常世界部署。
+**交接快照：2026-12-26。** 基于已推送的 0.2.5，本轮新增机械手世界存档、危险联结与实体移除保护，三端版本提升至 **0.2.6**。用户明确授权完成测试后提交并推送 GitHub；不创建 GitHub Release，也不在日常世界部署。
 
 ## 项目用途
 
@@ -34,15 +34,30 @@
 - **缓存与备份。** 缓存保存压缩字节，默认共享 10 MiB、按存档会话隔离，闲置 10 分钟后过期。编辑或恢复记录前先关服并备份整个世界。跨 Minecraft 大版本迁移前，在原环境中放出装配。UUID 本身只能定位文件，无法恢复缺失内容。
 - **拒绝有损的旧数据。** Fabric 旧记录若同时写有机械手主手和完整库存，两侧冲突时保留物品及原文件，结合可信备份核实。容量不兼容时恢复原配置或在旧配置下卸货。已经在途的多方块装配，可开回安全高度或换回可用朝向后重试。
 
-## 0.2.5 验证状态
+## 0.2.6 验证状态
+
+本轮在实体持久化保存时将运行中机械手模拟玩家的完整库存写入 contraption 块数据。若当前玩家实例尚未初始化，则先隔离现存块数据，避免随后的懒加载删除被序列化的 Inventory。危险高度的箱式底车在三类移除路径保留自身库存；双车 Create 联结在任一侧装配无法安全落地时保留连接；拾取、拆卸重入和首次被取消挂接的活轴承 child 都经过专项检查。
+
+| 已完成的验证 | 结果与证据 |
+| --- | --- |
+| Forge 隔离服 | 123/123 GameTests 通过，覆盖运行库存连续实体存档、箱车三类移除、双车联结和重入；见 [Forge 日志](build/verification/release026-final-online/forge-server.log)。 |
+| NeoForge 隔离服 | 139/139 GameTests 通过，覆盖同组场景；见 [NeoForge 日志](build/verification/release026-final-neoforge/neoforge-build.log)。 |
+| Fabric 隔离服 | 221 个具名 smoke 检查及 8 个诊断探针通过；见 [Fabric 日志](build/verification/release026-final-fabric/fabric-server.log)。 |
+| Python 工具 | `python -B -m unittest discover -s tools`，5/5 通过。 |
+| Fabric 跨 JVM 冷恢复 | 0.2.1 写入后由 0.2.6 在另一 JVM 恢复，嵌套载荷 UUID 与内容相符；PID 12844、21752。见 [写入日志](build/verification/v0.2.6/restart-record.log) 与 [恢复日志](build/verification/v0.2.6/restart-recover.log)。 |
+| 发布包 | 三个 production JAR 与本地 [SHA-256 清单](build/release/0.2.6/SHA256SUMS.txt)匹配；验证摘要见 [VERIFICATION.txt](build/release/0.2.6/VERIFICATION.txt)。 |
+
+独立审计确认仍存在第三方回调把唯一引用移到当前玩家背包之外的边界。其它本轮列出的新风险均有对应修复和回归覆盖。
+
+## 0.2.5 历史验证状态
 
 本轮为三端的拾取事务保留独立引用快照。同步离场回调清空当前玩家中唯一 UUID 引用时，若背包仍有空位，实体移除后从快照恢复到原空槽或可用空位，不覆盖回调替代物品。外部回调若把引用移到其他玩家、容器、维度或掉落实体，或填满当前背包，无法仅靠当前 Inventory 全局判断/恢复；保证限定在可扫描且可用的当前玩家背包范围。
 
 | 已完成的验证 | 结果与证据 |
 | --- | --- |
-| Forge 隔离服 | 112/112 GameTests 通过，含离场回调清空引用恢复、实体离场异常、actor-stop 单次调用和堆叠归一化；见 [Forge 日志](build/verification/pickup-reference-recovery-forge-online/forge-server.log)。 |
+| Forge 隔离服 | 112/112 GameTests 通过，含离场回调引用恢复与引用堆叠归一化；见 [Forge 日志](build/verification/pickup-reference-recovery-forge-online/forge-server.log)。 |
 | NeoForge 隔离服 | 126/126 GameTests 通过，含同组故障注入；见 [NeoForge 日志](build/verification/pickup-reference-recovery-neoforge/neoforge-build.log)。 |
-| Fabric 隔离服 | 197 个具名 smoke 检查及 8 个诊断探针通过，以唯一 `CART_VAULT_SMOKE_PASS` 收尾；含离场回调清空末份引用恢复、重入、连续移除失败回滚和堆叠归一化；见 [Fabric 日志](build/verification/pickup-reference-recovery-fabric/fabric-server.log)。 |
+| Fabric 隔离服 | 197 个具名 smoke 检查及 8 个诊断探针通过，以唯一 `CART_VAULT_SMOKE_PASS` 收尾；见 [Fabric 日志](build/verification/pickup-reference-recovery-fabric/fabric-server.log)。 |
 | Python 工具 | `python -B -m unittest discover -s tools`，5/5 通过。 |
 | Fabric 跨 JVM 冷恢复 | 0.2.1 写入后由 0.2.5 在另一 JVM 恢复，嵌套载荷 UUID 与内容相符；PID 12300、24724。见 [写入日志](build/verification/v0.2.5/restart-record.log) 与 [恢复日志](build/verification/v0.2.5/restart-recover.log)。 |
 | 发布包 | 三个 production JAR 与本地 [SHA-256 清单](build/release/0.2.5/SHA256SUMS.txt)匹配；验证摘要见 [VERIFICATION.txt](build/release/0.2.5/VERIFICATION.txt)。 |
@@ -108,8 +123,8 @@ python tools/verify.py fabric --fabric-server "Fabric测试服目录" --fabric-c
 
 本机已经配置好的便捷入口是 [check.py](build/v22-core/check.py)。它使用本机 Zulu、Gradle 和测试服路径，换机器先核对路径。`build/` 里的日志、探针和快照被 Git 忽略，换工作区或交接给别人时需随文档单独保留。0.2.3 修改前的未提交 0.2.2 源码在 [基线快照](build/fix23/base/)，适合区分两轮改动。不要用 Git 回退指令覆盖当前工作树。
 
-## 0.2.5 收尾状态
+## 0.2.6 收尾状态
 
-1. 0.2.5 最终三端回归（Forge 112、NeoForge 126、Fabric 197 + 8 probes）、Python 工具 5/5 和 Fabric 0.2.1→0.2.5 跨 JVM 冷恢复均通过。结论限隔离测试场景；不覆盖持续抛错/取消的第三方回调，也不能判断引用是否被回调移出当前玩家背包。
-2. `build/release/0.2.5/` 仅含 Forge、NeoForge、Fabric production JAR，SHA-256 与验证摘要已更新；保留 [0.2.4 归档](build/release/0.2.4/)、[0.2.3 归档](build/release/0.2.3/) 和 [0.2.2 归档](build/release/0.2.2/)。
+1. 0.2.6 最终三端回归（Forge 123、NeoForge 139、Fabric 221 + 8 probes）、Python 工具 5/5 和 Fabric 0.2.1→0.2.6 跨 JVM 冷恢复均通过。隔离用例外不覆盖任意第三方移走玩家当前背包中唯一 UUID 的行为。
+2. `build/release/0.2.6/` 只含三份 production JAR，SHA-256 清单对应最终构建。保留 [0.2.5 归档](build/release/0.2.5/)、[0.2.4 归档](build/release/0.2.4/)、[0.2.3 归档](build/release/0.2.3/) 与 [0.2.2 归档](build/release/0.2.2/)。
 3. 用户已授权提交并推送 GitHub；不创建 GitHub Release，不部署到日常世界。

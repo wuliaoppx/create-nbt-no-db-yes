@@ -6,6 +6,7 @@ import com.zurrtum.create.content.contraptions.OrientedContraptionEntity;
 import com.zurrtum.create.content.contraptions.actors.psi.PortableStorageInterfaceBlock;
 import com.zurrtum.create.content.contraptions.actors.psi.PortableStorageInterfaceBlockEntity;
 import com.zurrtum.create.content.contraptions.behaviour.MovementContext;
+import com.zurrtum.create.content.kinetics.deployer.DeployerBlockEntity;
 import com.zurrtum.create.content.kinetics.deployer.DeployerPlayer;
 import com.zurrtum.create.content.kinetics.drill.DrillMovementBehaviour;
 import net.minecraft.core.Direction;
@@ -59,6 +60,7 @@ record ActorChecks(SmokeChecks smoke, ServerLevel level, PayloadChecks payloads)
         });
         deployer(true);
         deployer(false);
+        runningDeployerInventory();
         var roller = smoke.capture(smoke.assemble(AllBlocks.MECHANICAL_ROLLER));
         payloads.roller(roller);
         smoke.restore(roller, Direction.NORTH, "roller-save-reload", cart -> {
@@ -147,6 +149,44 @@ record ActorChecks(SmokeChecks smoke, ServerLevel level, PayloadChecks payloads)
         level.setBlockAndUpdate(oldPos, Blocks.AIR.defaultBlockState());
     }
 
+    private void runningDeployerInventory() throws Exception {
+        var fixture = smoke.assemble(AllBlocks.DEPLOYER);
+        var running = fixture.assembly();
+        save(running);
+        var source = ((DeployerPlayer) actor(running, AllBlocks.DEPLOYER).temporaryData).cast();
+        var iron = new ItemStack(Items.IRON_INGOT);
+        var emeralds = new ItemStack(Items.EMERALD, 3);
+        source.setItemInHand(MAIN_HAND, iron.copy());
+        source.getInventory().setItem(7, emeralds.copy());
+        for (int cycle = 1; cycle <= 2; cycle++) {
+            var loaded = reload(running);
+            save(loaded);
+            checkHand(loaded, iron);
+            var player = ((DeployerPlayer) actor(loaded, AllBlocks.DEPLOYER).temporaryData).cast();
+            var inventory = player.getInventory();
+            check(ItemStack.matches(emeralds, inventory.getItem(7)) && inventory.countItem(Items.EMERALD) == 3
+                && inventory.countItem(Items.IRON_INGOT) == 1, "running deployer lost or duplicated cargo on save " + cycle);
+            if (running != fixture.assembly()) {
+                running.discard();
+            }
+            running = loaded;
+        }
+        var reloaded = ((DeployerPlayer) actor(running, AllBlocks.DEPLOYER).temporaryData).cast();
+        reloaded.getInventory().setItem(7, ItemStack.EMPTY);
+        var cleared = reload(running);
+        save(cleared);
+        checkHand(cleared, iron);
+        var afterClear = ((DeployerPlayer) actor(cleared, AllBlocks.DEPLOYER).temporaryData).cast();
+        check(afterClear.getInventory().countItem(Items.EMERALD) == 0, "running deployer restored a cleared slot");
+        running.discard();
+        cleared.discard();
+        fixture.checkMounted(level);
+        check(ItemStack.matches(emeralds, source.getInventory().getItem(7)), "world save changed the live deployer");
+        fixture.assembly().discard();
+        fixture.cart().discard();
+        SmokeChecks.ok("deployer-running-inventory-reload");
+    }
+
     private void deployer(boolean clear) throws Exception {
         var fixture = smoke.assemble(AllBlocks.DEPLOYER);
         var assembly = fixture.assembly();
@@ -168,7 +208,36 @@ record ActorChecks(SmokeChecks smoke, ServerLevel level, PayloadChecks payloads)
         if (clear) {
             payloads.actor(reference, true);
         } else {
-            payloads.heldItem(reference);
+            var inventoryOnly = payloads.heldItem(reference);
+            smoke.restore(payloads.deployerOverflow(reference), Direction.NORTH, "deployer-overflow-restored", cart -> {
+                cart.assembly().disassemble();
+                var deployer = (DeployerBlockEntity) level.getBlockEntity(RAIL.above());
+                var overflow = deployer.overflowItems;
+                check(overflow.size() == 2 && ItemStack.matches(SmokeChecks.diamonds(), overflow.getFirst())
+                    && overflow.get(1).isEmpty(), "deployer overflow retains named cargo and empty entries");
+                level.removeBlockEntity(RAIL.above());
+                level.setBlockAndUpdate(RAIL.above(), Blocks.AIR.defaultBlockState());
+            });
+            smoke.restore(inventoryOnly, Direction.NORTH, "deployer-inventory-only", cart -> {
+                save(cart.assembly());
+                checkHand(cart.assembly(), iron);
+                var restoredContext = actor(cart.assembly(), AllBlocks.DEPLOYER);
+                var inventory = ((DeployerPlayer) restoredContext.temporaryData).cast().getInventory();
+                var extra = new ItemStack(Items.IRON_INGOT, 3);
+                check(ItemStack.matches(extra, inventory.getItem(7)), "restored secondary deployer inventory slot");
+                cart.assembly().disassemble();
+                var block = level.getBlockEntity(RAIL.above()).saveWithFullMetadata(level.registryAccess());
+                var items = block.getCompound("Inventory").orElseThrow().getList("Inventory").orElseThrow();
+                check(items.size() == 2, "inventory-only deployer should retain exactly two slots");
+                for (int index = 0; index < items.size(); index++) {
+                    var slot = items.getCompound(index).orElseThrow();
+                    check(slot.getByte("Slot").orElseThrow() == (index == 0 ? 0 : 7)
+                        && ItemStack.matches(index == 0 ? iron : extra, ItemStack.CODEC.parse(ops, slot).getOrThrow()),
+                        "inventory-only deployer cargo after disassembly");
+                }
+                level.removeBlockEntity(RAIL.above());
+                level.setBlockAndUpdate(RAIL.above(), Blocks.AIR.defaultBlockState());
+            });
         }
         var expected = clear ? ItemStack.EMPTY : iron;
         smoke.restore(reference, Direction.NORTH, clear ? "deployer-saved-cleared" : "deployer-saved-held", cart -> {

@@ -7,6 +7,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 import com.simibubi.create.AllBlocks;
@@ -37,6 +38,7 @@ import com.simibubi.create.infrastructure.gametest.CreateGameTests;
 import com.simibubi.create.content.kinetics.deployer.DeployerBlockEntity;
 import com.simibubi.create.content.kinetics.deployer.DeployerFakePlayer;
 import io.github.cartvault.storage.CartStore;
+import net.createmod.catnip.nbt.NBTHelper;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -283,6 +285,7 @@ public final class CartVaultGameTest {
             test("loadedbasechest", f -> f.baseChest(true)),
             test("emptybasechest", f -> f.baseChest(false)),
             test("nestedbearing", f -> f.bearing(true)),
+            test("bearingmountcancelled", Fixture::bearingMountCancelled),
             test("emptybearing", f -> f.bearing(false)),
             test("furnacefuel", Fixture::furnaceFuel),
             test("psifluidstalefill", Fixture::fluidPsiStaleFill),
@@ -293,6 +296,7 @@ public final class CartVaultGameTest {
             test("unsafecartdiscardkeepspair", f -> f.unsafeCartRemovalKeepsPair(AbstractMinecart::discard)),
             test("unsafecartkillkeepspair", f -> f.unsafeCartRemovalKeepsPair(AbstractMinecart::kill)),
             test("unsafecarthitkeepspair", Fixture::unsafeCartHitKeepsPair),
+            test("unsafechestcartkeepscontents", Fixture::unsafeChestCartKeepsContents),
             test("unsafeassemblydiscardkeepspair", f -> f.unsafeAssemblyRemovalKeepsPair(OrientedContraptionEntity::discard)),
             test("unsafeassemblykillkeepspair", f -> f.unsafeAssemblyRemovalKeepsPair(OrientedContraptionEntity::kill)),
             test("safehighwrenchpickup", Fixture::safeHighWrenchPickup),
@@ -303,6 +307,8 @@ public final class CartVaultGameTest {
             test("pickupcartleaveexception", fixture -> fixture.pickupLeaveException(true)),
             test("pickupstopcalledonce", Fixture::pickupStopCalledOnce),
             test("pickupreentrantstop", Fixture::pickupReentrantStop),
+            test("disassemblyrejectspickup", fixture -> fixture.disassemblyReentrantStop(true)),
+            test("disassemblyrejectsrecursion", fixture -> fixture.disassemblyReentrantStop(false)),
             test("pickupleavereferenceremoved", Fixture::pickupLeaveClearsReference),
             test("nestedbearingheightremoval", Fixture::nestedBearingHeightRemoval),
             test("rollergravelcoldread", Fixture::rollerGravelColdRead),
@@ -317,11 +323,23 @@ public final class CartVaultGameTest {
             test("deployerenabledloaded", f -> f.enabledDeployerControl(true, true, false)),
             test("deployerenabledextra", f -> f.enabledDeployerControl(false, true, false)),
             test("deployerinventoryonly", f -> f.enabledDeployerControl(true, true, true)),
+            test("deployerworldsave", Fixture::deployerWorldSave),
             test("deployerheldonly", f -> f.enabledDeployerControl(true, false, false)),
             test("deployerheldconflict", f -> f.rejectDeployerHand(true, new ItemStack(Items.DIAMOND_PICKAXE))),
             test("deployeremptyconflict", f -> f.rejectDeployerHand(true, ItemStack.EMPTY)),
             test("deployerghostconflict", f -> f.rejectDeployerHand(false, new ItemStack(Items.DIAMOND))),
-            test("deployerduplicateslot", Fixture::rejectDuplicateDeployerSlot),
+            test("deployerduplicateslot", fixture -> fixture.rejectDeployerInventory(0, false,
+                (inventory, entry) -> inventory.add(entry.copy()))),
+            test("deployerinventoryunknownhand", fixture -> fixture.rejectDeployerInventory(0, true,
+                (inventory, entry) -> entry.putString("id", "removed:pickaxe"))),
+            test("deployerinventoryunknownextra", fixture -> fixture.rejectDeployerInventory(7, true,
+                (inventory, entry) -> entry.putString("id", "removed:ingot"))),
+            test("deployerinventoryduplicateextra", fixture -> fixture.rejectDeployerInventory(7, true,
+                (inventory, entry) -> inventory.add(entry.copy()))),
+            test("deployerinventoryoutofbounds", fixture -> fixture.rejectDeployerInventory(7, true,
+                (inventory, entry) -> entry.putByte("Slot", (byte) 50))),
+            test("deployeroverflowunknown", fixture -> fixture.deployerOverflow(true)),
+            test("deployeroverflowcontrol", fixture -> fixture.deployerOverflow(false)),
             test("deployercontrol", f -> f.actorControl(AllBlocks.DEPLOYER.get())),
             test("missingdeployerdata", f -> f.rejectDeployer(entry -> entry.remove("Data"))),
             test("wrongdeployerid", f -> f.rejectDeployer(entry -> entry.getCompound("Data").putString("id", "minecraft:barrel"))),
@@ -662,7 +680,12 @@ public final class CartVaultGameTest {
         private void enabledDeployerControl(boolean loaded, boolean extra, boolean inventoryOnly) throws IOException {
             var source = enabledDeployer(loaded, extra);
             var context = source.getContraption().getActorAt(BARREL).getRight();
-            var expected = ((DeployerFakePlayer) context.temporaryData).getInventory().save(new ListTag());
+            var inventory = ((DeployerFakePlayer) context.temporaryData).getInventory();
+            if (inventoryOnly) {
+                inventory.armor.set(0, new ItemStack(Items.IRON_BOOTS));
+                inventory.offhand.set(0, new ItemStack(Items.EMERALD, 5));
+            }
+            var expected = inventory.save(new ListTag());
             OrientedContraptionEntity restored;
             if (inventoryOnly) {
                 source.getContraption().stop(level);
@@ -693,15 +716,82 @@ public final class CartVaultGameTest {
                 .put("HeldItem", replacement.serializeNBT()));
         }
 
-        private void rejectDuplicateDeployerSlot() throws IOException {
+        private void rejectDeployerInventory(int slot, boolean inventoryOnly,
+                                              BiConsumer<ListTag, CompoundTag> corrupt) throws IOException {
             var source = enabledDeployer(true, true);
             source.getContraption().stop(level);
             rejectRecord(source, data -> {
-                var inventory = data.getCompound("Blocks").getList("BlockList", Tag.TAG_COMPOUND).stream()
-                    .map(CompoundTag.class::cast).filter(tag -> tag.getLong("Pos") == BARREL.asLong()).findFirst().orElseThrow()
-                    .getCompound("Data").getList("Inventory", Tag.TAG_COMPOUND);
-                inventory.add(inventory.getCompound(0).copy());
+                if (inventoryOnly) {
+                    data.getList("Actors", Tag.TAG_COMPOUND).getCompound(0).getCompound("Data").remove("HeldItem");
+                }
+                var inventory = deployerData(data).getList("Inventory", Tag.TAG_COMPOUND);
+                var entry = inventory.stream().map(CompoundTag.class::cast)
+                    .filter(item -> item.getByte("Slot") == slot).findFirst().orElseThrow();
+                corrupt.accept(inventory, entry);
             });
+        }
+
+        private static CompoundTag deployerData(CompoundTag data) {
+            return data.getCompound("Blocks").getList("BlockList", Tag.TAG_COMPOUND).stream()
+                .map(CompoundTag.class::cast).filter(tag -> tag.getLong("Pos") == BARREL.asLong())
+                .findFirst().orElseThrow().getCompound("Data");
+        }
+
+        private void deployerOverflow(boolean unknown) throws IOException {
+            var source = enabledDeployer(true, true);
+            source.getContraption().stop(level);
+            var contents = List.of(ItemStack.EMPTY, new ItemStack(Items.EMERALD, 5));
+            var overflow = NBTHelper.writeItemList(contents);
+            if (unknown) {
+                overflow.getCompound(1).putString("id", "removed:gem");
+                rejectRecord(source, data -> deployerData(data).put("Overflow", overflow));
+                return;
+            }
+            var restored = place(writeRecord(source, data -> deployerData(data).put("Overflow", overflow.copy())));
+            restored.startAtYaw(restored.getInitialYaw());
+            restored.disassemble();
+            var deployer = (DeployerBlockEntity) level.getBlockEntity(rail.above());
+            deployer.initialize();
+            var saved = new CompoundTag();
+            deployer.write(saved, false);
+            helper.assertTrue(overflow.equals(saved.get("Overflow")), "Deployer changed its overflow contents");
+        }
+
+        private void deployerWorldSave() throws IOException {
+            var source = enabledDeployer(true, true);
+            var firstWorldSave = source.saveWithoutId(new CompoundTag()).getCompound("Contraption");
+            var firstInventory = deployerData(firstWorldSave).getList("Inventory", Tag.TAG_COMPOUND);
+            var firstRead = Contraption.fromNBT(level, firstWorldSave.copy(), false);
+            var firstEntity = OrientedContraptionEntity.create(level, firstRead, Direction.NORTH);
+            var secondWorldSave = firstEntity.saveWithoutId(new CompoundTag()).getCompound("Contraption");
+            var expectedHand = new ItemStack(Items.DIAMOND_PICKAXE);
+            expectedHand.setDamageValue(82);
+            assertRunningDeployerInventory(secondWorldSave, expectedHand,
+                "first=" + firstInventory + " second=" + deployerData(secondWorldSave).getList("Inventory", Tag.TAG_COMPOUND));
+
+            var secondRead = Contraption.fromNBT(level, secondWorldSave.copy(), false);
+            var secondEntity = OrientedContraptionEntity.create(level, secondRead, Direction.NORTH);
+            var thirdWorldSave = secondEntity.saveWithoutId(new CompoundTag()).getCompound("Contraption");
+            assertRunningDeployerInventory(thirdWorldSave, expectedHand,
+                "secondContext=" + secondContextInventory(secondRead));
+        }
+
+        private ListTag secondContextInventory(Contraption contraption) {
+            var context = contraption.getActorAt(BARREL).getRight();
+            MovementBehaviour.REGISTRY.get(context.state).writeExtraData(context);
+            return context.blockEntityData.getList("Inventory", Tag.TAG_COMPOUND);
+        }
+
+        private void assertRunningDeployerInventory(CompoundTag payload, ItemStack hand, String snapshots) throws IOException {
+            var context = Contraption.fromNBT(level, payload.copy(), false).getActorAt(BARREL).getRight();
+            MovementBehaviour.REGISTRY.get(context.state).writeExtraData(context);
+            helper.assertTrue(context.temporaryData instanceof DeployerFakePlayer,
+                "Reloaded running deployer did not initialize its simulated player");
+            var fake = (DeployerFakePlayer) context.temporaryData;
+            helper.assertTrue(ItemStack.matches(hand, fake.getMainHandItem())
+                && ItemStack.matches(new ItemStack(Items.IRON_INGOT, 3), fake.getInventory().getItem(7)),
+                "World entity save lost the deployer's hand or secondary inventory slot: hand="
+                    + fake.getMainHandItem() + " slot7=" + fake.getInventory().getItem(7) + " " + snapshots);
         }
 
         private void disabledDeployer(boolean loaded) throws IOException {
@@ -835,7 +925,7 @@ public final class CartVaultGameTest {
             }
         }
 
-        private void bearing(boolean nested) throws IOException {
+        private OrientedContraptionEntity bearingParent(boolean nested) throws IOException {
             assemblerAt(rail);
             level.setBlockAndUpdate(rail.above(), AllBlocks.MECHANICAL_BEARING.getDefaultState()
                 .setValue(BlockStateProperties.FACING, Direction.UP));
@@ -845,6 +935,45 @@ public final class CartVaultGameTest {
             }
             var parent = assemble(rail, 2);
             level.setBlockAndUpdate(rail, Blocks.RAIL.defaultBlockState());
+            return parent;
+        }
+
+        private void bearingMountCancelled() throws IOException {
+            var parent = bearingParent(true);
+            var cart = pair(parent, Type.RIDEABLE);
+            OrientedContraptionEntity[] refused = { null };
+            Consumer<EntityMountEvent> cancel = event -> {
+                if (event.isMounting() && event.getEntityBeingMounted() == parent
+                    && event.getEntityMounting() instanceof OrientedContraptionEntity child) {
+                    refused[0] = child;
+                    event.setCanceled(true);
+                }
+            };
+            MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, EntityMountEvent.class, cancel);
+            try {
+                parent.tickCount++;
+                parent.tick();
+            } finally {
+                MinecraftForge.EVENT_BUS.unregister(cancel);
+            }
+            var child = refused[0];
+            helper.assertTrue(parent.tickCount > 0 && child != null && child.isAlive() && child.getVehicle() == null
+                && parent.getPassengers().isEmpty() && parent.getContraption().getBearingPosOf(child.getUUID()) != null
+                && !LandingChecks.safe(parent), "Expected a live, unattached bearing child after the first tick");
+            long before = recordCount();
+            wrench(cart, false);
+            helper.assertTrue(recordCount() == before && level.getEntity(child.getUUID()) == child && child.getVehicle() == null,
+                "Pickup published the parent or changed its unattached child");
+            helper.assertTrue(child.startRiding(parent), "Could not attach the child after the mount listener was removed");
+            parent.disassemble();
+            helper.assertTrue(parent.isRemoved() && child.isRemoved()
+                && level.getBlockEntity(rail.above(2)) instanceof BarrelBlockEntity barrel
+                && ItemStack.matches(barrel.getItem(0), new ItemStack(Items.EMERALD, 9))
+                && level.getEntitiesOfClass(ItemEntity.class, area).isEmpty(), "Reattached bearing did not recover its cargo");
+        }
+
+        private void bearing(boolean nested) throws IOException {
+            var parent = bearingParent(nested);
             var cart = pair(parent, Type.RIDEABLE);
             if (nested) {
                 helper.assertTrue(parent.getPassengers().isEmpty(), "Expected the child to be pending before the first tick");
@@ -1076,6 +1205,7 @@ public final class CartVaultGameTest {
                 BuiltInRegistries.ITEM.get(ResourceLocation.fromNamespaceAndPath("create", "wrench")).getDefaultInstance());
             PlayerInteractEvent.EntityInteract event = new PlayerInteractEvent.EntityInteract(player, InteractionHand.MAIN_HAND, target);
             MinecraftForge.EVENT_BUS.post(event);
+            assertNoCouplingDrops(high, highRear);
             helper.assertTrue(event.isCanceled() && event.getCancellationResult() == InteractionResult.FAIL
                 && player.getInventory().items.stream().noneMatch(stack -> stack.getItem() instanceof MinecartContraptionItem),
                 "Unsafe Create coupling wrench event was not fully refused");
@@ -1094,11 +1224,27 @@ public final class CartVaultGameTest {
                 "Unsafe refusal changed the secondary chest's live mounted inventory handle");
             System.out.println("CART_VAULT_COUPLING_WRENCH_REFUSED endpoint=" + (clickPrimary ? "primary" : "secondary")
                 + " mounted=true coupled=true chest=live");
+            helper.assertTrue(secondary.getPassengers().isEmpty(), "Secondary cart must have no passenger of its own");
+            for (Consumer<AbstractMinecart> remove : List.<Consumer<AbstractMinecart>>of(
+                AbstractMinecart::discard, AbstractMinecart::kill,
+                targetCart -> targetCart.hurt(level.damageSources().generic(), 1000.0F))) {
+                remove.accept(secondary);
+                assertNoCouplingDrops(high, highRear);
+                helper.assertTrue(primary.isAlive() && secondary.isAlive() && assembly.isAlive()
+                    && assembly.getVehicle() == primary && primary.getFirstPassenger() == assembly
+                    && primary.getUUID().equals(assembly.getCouplingId()) && assembly.getCoupledCartsIfPresent() != null
+                    && first.hasContraptionCoupling(true) && second.hasContraptionCoupling(false)
+                    && secondary.getUUID().equals(first.getCoupledCart(true)) && primary.getUUID().equals(second.getCoupledCart(false))
+                    && diamonds(chest.getItem(chest.getContainerSize() - 1)),
+                    "Unsafe secondary removal broke the coupled carts or lost the chest inventory");
+            }
 
             primary.setPos(safe.getX() + .5, safe.getY(), safe.getZ() + .5);
             assembly.setPos(primary.position());
+            secondary.setPos(rear.getX() + .5, rear.getY(), rear.getZ() + .5);
             PlayerInteractEvent.EntityInteract retry = new PlayerInteractEvent.EntityInteract(player, InteractionHand.MAIN_HAND, target);
             MinecraftForge.EVENT_BUS.post(retry);
+            assertNoCouplingDrops(safe, rear);
             helper.assertTrue(retry.isCanceled() && retry.getCancellationResult() == InteractionResult.SUCCESS,
                 "Safe retry did not complete Create coupling decoupling");
             helper.assertTrue(assembly.isRemoved() && level.getBlockEntity(safe.above(4)) instanceof BarrelBlockEntity restored
@@ -1113,6 +1259,13 @@ public final class CartVaultGameTest {
             chest.clearContent();
             secondary.discard();
             primary.discard();
+        }
+
+        private void assertNoCouplingDrops(BlockPos front, BlockPos rear) {
+            var bounds = new AABB(front.above(4)).minmax(new AABB(rear)).inflate(1);
+            var drops = level.getEntitiesOfClass(ItemEntity.class, bounds);
+            var contents = drops.stream().map(drop -> drop.getItem().toString()).toList();
+            helper.assertTrue(drops.isEmpty(), "Coupled carts dropped items during the interaction: " + contents);
         }
 
         private void couplingWrenchChainGuard() throws IOException {
@@ -1231,8 +1384,12 @@ public final class CartVaultGameTest {
         }
 
         private AbstractMinecart removalPair(OrientedContraptionEntity assembly, BlockPos targetRail) {
+            return removalPair(assembly, targetRail, Type.RIDEABLE);
+        }
+
+        private AbstractMinecart removalPair(OrientedContraptionEntity assembly, BlockPos targetRail, Type type) {
             AbstractMinecart cart = AbstractMinecart.createMinecart(level, targetRail.getX() + .5, targetRail.getY(),
-                targetRail.getZ() + .5, Type.RIDEABLE);
+                targetRail.getZ() + .5, type);
             helper.assertTrue(level.addFreshEntity(cart) && assembly.startRiding(cart), "Could not mount the removal tower");
             assembly.setPos(cart.position());
             helper.assertTrue(level.addFreshEntity(assembly), "Could not spawn the removal tower");
@@ -1368,6 +1525,39 @@ public final class CartVaultGameTest {
                 && barrel.getItem(0).is(Items.IRON_INGOT) && barrel.getItem(0).getCount() == 17,
                 "Damaged pair did not disassemble with cargo at a safe height");
             cart.discard();
+        }
+
+        private void unsafeChestCartKeepsContents() throws IOException {
+            BlockPos safe = removalRail(0);
+            BlockPos high = removalRail(1);
+            OrientedContraptionEntity assembly = removalTower(safe);
+            AbstractMinecart cart = removalPair(assembly, safe, Type.CHEST);
+            Container chest = (Container) cart;
+            chest.setItem(0, new ItemStack(Items.EMERALD, 19));
+            moveRemovalPair(cart, assembly, high);
+            AABB area = new AABB(high).inflate(8);
+            helper.assertTrue(!LandingChecks.safe(assembly), "Unsafe chest-cart fixture was not over the build height");
+
+            cart.discard();
+            assertUnsafeChestPair(cart, assembly, chest, area, "discard");
+            cart.kill();
+            assertUnsafeChestPair(cart, assembly, chest, area, "kill");
+            cart.hurt(level.damageSources().generic(), 1000.0F);
+
+            helper.assertTrue(cart.isAlive() && assembly.isAlive() && assembly.getVehicle() == cart
+                && cart.getFirstPassenger() == assembly, "Lethal chest-cart damage separated its mounted pair");
+            helper.assertTrue(chest.getItem(0).is(Items.EMERALD) && chest.getItem(0).getCount() == 19
+                && level.getEntitiesOfClass(ItemEntity.class, area).isEmpty(),
+                "Lethal chest-cart damage dropped or lost the minecart's own inventory");
+        }
+
+        private void assertUnsafeChestPair(AbstractMinecart cart, OrientedContraptionEntity assembly,
+                                           Container chest, AABB area, String operation) {
+            helper.assertTrue(cart.isAlive() && assembly.isAlive() && assembly.getVehicle() == cart
+                && cart.getFirstPassenger() == assembly, "Unsafe chest-cart " + operation + " separated its pair");
+            helper.assertTrue(chest.getItem(0).is(Items.EMERALD) && chest.getItem(0).getCount() == 19
+                && level.getEntitiesOfClass(ItemEntity.class, area).isEmpty(),
+                "Unsafe chest-cart " + operation + " dropped or lost the minecart's own inventory");
         }
 
         private void unsafeAssemblyRemovalKeepsPair(Consumer<OrientedContraptionEntity> removeAssembly) throws IOException {
@@ -1622,6 +1812,10 @@ public final class CartVaultGameTest {
             AtomicInteger nestedAttempts = new AtomicInteger();
             unstableContraption.onFirstStop = () -> {
                 nestedAttempts.incrementAndGet();
+                unstable.disassemble();
+                unstable.stopRiding();
+                helper.assertTrue(unstable.getVehicle() == cart && cart.getFirstPassenger() == unstable,
+                    "Actor-stop callback detached the reserved cart");
                 wrench(cart, false);
             };
             ItemStack reference = wrench(cart, true);
@@ -1632,7 +1826,32 @@ public final class CartVaultGameTest {
                     + nestedAttempts.get() + " stops=" + unstableContraption.stops + " removals="
                     + unstableContraption.removals + " reserved=" + CartTransfer.isPickupInProgress(unstable)
                     + " cartRemoved=" + cart.isRemoved() + " assemblyRemoved=" + unstable.isRemoved());
+            helper.assertTrue(level.getBlockState(rail).is(Blocks.RAIL),
+                "Reentrant disassembly placed the contraption during pickup");
             System.out.println("CART_VAULT_PICKUP_REENTRANT_STOP nested=refused reference=1 stops=1");
+        }
+
+        private void disassemblyReentrantStop(boolean pickup) throws IOException {
+            var cart = pair(assembly, Type.RIDEABLE);
+            var mounted = (TestContraption) assembly.getContraption();
+            long before = recordCount();
+            mounted.onFirstStop = () -> {
+                if (pickup) {
+                    wrench(cart, false);
+                } else {
+                    assembly.disassemble();
+                }
+                helper.assertTrue(assembly.isAlive() && assembly.getVehicle() == cart
+                    && level.getBlockEntity(rail.above()) == null && level.getBlockEntity(rail.above(2)) == null,
+                    "Reentrant operation removed the active assembly or placed its cargo early");
+            };
+            assembly.disassemble();
+            helper.assertTrue(mounted.onFirstStop == null && assembly.isRemoved() && cart.isAlive()
+                && cart.getPassengers().isEmpty() && !CartTransfer.isPickupInProgress(assembly)
+                && recordCount() == before && player.getInventory().items.stream()
+                    .noneMatch(stack -> stack.getItem() instanceof MinecartContraptionItem),
+                "Outer disassembly left a mounted passenger or a duplicate pickup");
+            assertDisassembledCargo();
         }
 
         private OrientedContraptionEntity rollerAssembly(int mode, boolean paveMaterial) throws IOException {
@@ -2329,6 +2548,18 @@ public final class CartVaultGameTest {
     }
 
     private static class TestContraption extends MountedContraption {
+        Runnable onFirstStop;
+
+        @Override
+        public void stop(net.minecraft.world.level.Level level) {
+            if (onFirstStop != null) {
+                Runnable callback = onFirstStop;
+                onFirstStop = null;
+                callback.run();
+            }
+            super.stop(level);
+        }
+
         private TestContraption() {
             anchor = BlockPos.ZERO;
             bounds = new AABB(BlockPos.ZERO);
@@ -2358,7 +2589,6 @@ public final class CartVaultGameTest {
     private static final class ThrowingStopContraption extends TestContraption {
         private int stops;
         private int removals;
-        private Runnable onFirstStop;
 
         @Override
         public void onEntityRemoved(com.simibubi.create.content.contraptions.AbstractContraptionEntity entity) {
@@ -2371,11 +2601,6 @@ public final class CartVaultGameTest {
             stops++;
             if (stops > 1) {
                 throw new IllegalStateException("Injected persistent contraption stop failure");
-            }
-            if (onFirstStop != null) {
-                Runnable callback = onFirstStop;
-                onFirstStop = null;
-                callback.run();
             }
             super.stop(level);
         }

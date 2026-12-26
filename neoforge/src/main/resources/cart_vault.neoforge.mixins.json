@@ -5,8 +5,10 @@
   "compatibilityLevel": "JAVA_21",
   "mixins": [
     "MinecartContraptionItemMixin",
+    "MinecartCouplingItemMixin",
     "MinecartDispenserMixin",
     "UnsafeMinecartRemovalMixin",
+    "UnsafeMinecartContainerMixin",
     "UnsafeVehicleDestroyMixin",
     "ProvisionalAssemblyMixin",
     "ContraptionActorStopAccessor",
@@ -15,6 +17,7 @@
     "MultiblockAccessor",
     "MechanicalCrafterRecipeMixin",
     "FurnaceFuelAccessor",
+    "RunningDeployerInventoryMixin",
     "RotatedTankMixin",
     "PortableFluidInterfaceMixin"
   ],

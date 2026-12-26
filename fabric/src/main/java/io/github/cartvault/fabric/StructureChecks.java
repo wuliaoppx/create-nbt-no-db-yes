@@ -10,6 +10,7 @@ import com.zurrtum.create.content.kinetics.deployer.DeployerMovementBehaviour;
 import com.zurrtum.create.content.kinetics.deployer.DeployerPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.ByteTag;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.IntArrayTag;
 import net.minecraft.nbt.IntTag;
@@ -17,6 +18,7 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.ItemStackWithSlot;
+import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.StructureBlockInfo;
 import net.minecraft.world.level.storage.TagValueOutput;
@@ -54,10 +56,7 @@ final class StructureChecks {
                     throw new IOException("Missing deployer at " + pos);
                 }
                 var data = requireData(block, ops);
-                var held = context.data.get("HeldItem");
-                if (held != null) {
-                    checkHeldItem(pos, held, data, ops);
-                }
+                checkDeployer(data, context.data.get("HeldItem"), ops, pos);
                 // DisabledActors initializes the player and removes the stopped block's Inventory.
                 // Compare exactly what stopMoving would save, without stopping or discarding it.
                 if (data.contains("Inventory") && context.disabled && context.temporaryData instanceof DeployerPlayer player) {
@@ -127,32 +126,53 @@ final class StructureChecks {
         }
     }
 
-    private static void checkHeldItem(BlockPos pos, Tag held, CompoundTag data, DynamicOps<Tag> ops) throws IOException {
-        // Fly omits empty hands. A present but unreadable hand would overwrite Inventory with EMPTY.
-        var item = ItemStack.CODEC.parse(ops, held).getOrThrow(IOException::new);
-        var restored = ItemStack.CODEC.encodeStart(ops, item).getOrThrow(IOException::new);
-        // A moving actor can legitimately have HeldItem alone. Only an explicit stopped inventory
-        // gives a second account of slot zero; old saves could retain HeldItem after consumption.
-        if (data.get("Inventory") instanceof CompoundTag inventory && inventory.get("Inventory") instanceof ListTag slots) {
-            Tag hand = null;
-            for (var tag : slots) {
-                var slot = ItemStackWithSlot.CODEC.parse(ops, tag).getOrThrow(IOException::new);
-                if (slot.slot() == 0) {
-                    hand = ItemStack.CODEC.encodeStart(ops, slot.stack()).getOrThrow(IOException::new);
-                }
+    private static void checkDeployer(CompoundTag data, @Nullable Tag held, DynamicOps<Tag> ops, BlockPos pos) throws IOException {
+        for (Tag entry : optionalList(data, "Overflow")) {
+            deployerStack(entry, true, ops, pos);
+        }
+        ItemStack hand = held == null ? ItemStack.EMPTY : deployerStack(held, false, ops, pos);
+        if (!data.contains("Inventory")) {
+            return;
+        }
+        if (!(data.get("Inventory") instanceof CompoundTag inventory)) {
+            throw new IOException("Invalid deployer inventory at " + pos);
+        }
+        ItemStack inventoryHand = ItemStack.EMPTY;
+        var used = new HashSet<Integer>();
+        for (Tag entry : optionalList(inventory, "Inventory")) {
+            if (!(entry instanceof CompoundTag slot) || !(slot.get("Slot") instanceof ByteTag index)) {
+                throw new IOException("Invalid deployer inventory slot at " + pos);
             }
-            if (!restored.equals(hand)) {
-                throw new IOException("Conflicting deployer HeldItem and Inventory slot 0 at " + pos);
+            int number = Byte.toUnsignedInt(index.value());
+            if (number >= Inventory.INVENTORY_SIZE || !used.add(number)) {
+                throw new IOException("Invalid or duplicate deployer inventory slot " + number + " at " + pos);
+            }
+            CompoundTag stack = slot.copy();
+            stack.remove("Slot");
+            ItemStack item = deployerStack(stack, false, ops, pos);
+            if (number == 0) {
+                inventoryHand = item;
             }
         }
-        // The codec defaults both missing and malformed counts to one. Only omission is intentional.
-        if (held instanceof CompoundTag tag && !tag.contains("count") && item.getCount() == 1
-            && restored instanceof CompoundTag copy) {
+        if (held != null && !MountedItemChecks.sameItem(hand, inventoryHand, ops)) {
+            throw new IOException("Conflicting deployer HeldItem and Inventory slot 0 at " + pos);
+        }
+    }
+
+    private static ItemStack deployerStack(Tag tag, boolean optional, DynamicOps<Tag> ops, BlockPos pos) throws IOException {
+        if (optional && tag instanceof CompoundTag empty && empty.isEmpty()) {
+            return ItemStack.EMPTY;
+        }
+        var item = ItemStack.CODEC.parse(ops, tag).getOrThrow(IOException::new);
+        var encoded = ItemStack.CODEC.encodeStart(ops, item).getOrThrow(IOException::new);
+        if (tag instanceof CompoundTag data && !data.contains("count") && item.getCount() == 1
+            && encoded instanceof CompoundTag copy) {
             copy.remove("count");
         }
-        if (item.isEmpty() || !held.equals(restored)) {
-            throw new IOException("Invalid or lossy deployer HeldItem at " + pos);
+        if (item.isEmpty() || !tag.equals(encoded)) {
+            throw new IOException("Invalid or lossy deployer item at " + pos);
         }
+        return item;
     }
 
     static void checkMultiblocks(CompoundTag payload, Map<BlockPos, StructureBlockInfo> blocks,

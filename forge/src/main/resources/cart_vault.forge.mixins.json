@@ -13,10 +13,12 @@
     "MountedPassengerMixin",
     "MultiblockAccessor",
     "FurnaceFuelAccessor",
+    "RunningDeployerInventoryMixin",
     "RotatedTankMixin",
     "PortableFluidInterfaceMixin",
     "MinecartCouplingItemMixin",
     "UnsafeMinecartRemovalMixin",
+    "UnsafeMinecartContainerMixin",
     "UnsafeMinecartDamageMixin"
   ],
   "injectors": { "defaultRequire": 1 }

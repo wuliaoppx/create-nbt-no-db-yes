@@ -123,7 +123,19 @@ record PayloadChecks(SmokeChecks smoke, ServerLevel level, Path folder) {
             .findFirst().orElseThrow().getCompound("Data").orElseThrow();
     }
 
-    void heldItem(ItemStack reference) throws IOException {
+    private static ListTag inventoryOnly(CompoundTag payload) {
+        first(payload, "Actors").getCompound("Data").orElseThrow().remove("HeldItem");
+        var slots = deployer(payload).getCompound("Inventory").orElseThrow().getList("Inventory").orElseThrow();
+        check(slots.size() == 1 && slots.getCompound(0).orElseThrow().getByte("Slot").orElseThrow() == 0,
+            "deployer fixture starts with one main-hand slot");
+        var extra = slots.getCompound(0).orElseThrow().copy();
+        extra.putByte("Slot", (byte) 7);
+        extra.putInt("count", 3);
+        slots.add(extra);
+        return slots;
+    }
+
+    ItemStack heldItem(ItemStack reference) throws IOException {
         bad(reference, "deployer-old-stale-hand", tag -> deployer(tag).getCompound("Inventory").orElseThrow()
             .getList("Inventory").orElseThrow().clear());
         bad(reference, "deployer-held-count-conflict", tag -> first(tag, "Actors").getCompound("Data").orElseThrow()
@@ -143,6 +155,44 @@ record PayloadChecks(SmokeChecks smoke, ServerLevel level, Path folder) {
             check(held.getString("id").orElseThrow().equals("minecraft:iron_ingot"), "loaded hand in source record");
             held.putString("id", "removed:ingot");
         });
+        bad(reference, "deployer-inventory-unknown-main", tag ->
+            inventoryOnly(tag).getCompound(0).orElseThrow().putString("id", "removed:ingot"));
+        bad(reference, "deployer-inventory-unknown-extra", tag ->
+            inventoryOnly(tag).getCompound(1).orElseThrow().putString("id", "removed:ingot"));
+        bad(reference, "deployer-inventory-duplicate-extra", tag -> {
+            var slots = inventoryOnly(tag);
+            slots.add(slots.getCompound(1).orElseThrow().copy());
+        });
+        bad(reference, "deployer-inventory-out-of-range", tag ->
+            inventoryOnly(tag).getCompound(1).orElseThrow().putByte("Slot", (byte) 36));
+        bad(reference, "deployer-inventory-bad-slot", tag ->
+            inventoryOnly(tag).getCompound(0).orElseThrow().putString("Slot", "0"));
+        bad(reference, "deployer-inventory-bad-count", tag ->
+            inventoryOnly(tag).getCompound(1).orElseThrow().putInt("count", -1));
+        bad(reference, "deployer-inventory-duplicate-hand", tag -> {
+            var slots = deployer(tag).getCompound("Inventory").orElseThrow().getList("Inventory").orElseThrow();
+            slots.add(slots.getCompound(0).orElseThrow().copy());
+        });
+        var payload = read(reference);
+        inventoryOnly(payload);
+        var legacy = withId(reference, UUID.randomUUID());
+        NbtIo.writeCompressed(payload, recordPath(legacy));
+        return legacy;
+    }
+
+    ItemStack deployerOverflow(ItemStack reference) throws IOException {
+        var payload = read(reference);
+        var overflow = new ListTag();
+        var ops = level.registryAccess().createSerializationContext(NbtOps.INSTANCE);
+        overflow.add(ItemStack.CODEC.encodeStart(ops, SmokeChecks.diamonds()).getOrThrow());
+        overflow.add(new CompoundTag());
+        deployer(payload).put("Overflow", overflow);
+        var item = reference.getItem().getDefaultInstance();
+        item.set(AllDataComponents.MINECRAFT_CONTRAPTION_DATA, payload.copy());
+        check(CartVault.store(level, item) && payload.equals(read(item)), "deployer overflow must round trip through storage");
+        bad(item, "deployer-overflow-unknown-item", tag ->
+            first(deployer(tag), "Overflow").putString("id", "removed:diamond"));
+        return item;
     }
 
     void roller(ItemStack reference) throws IOException {
