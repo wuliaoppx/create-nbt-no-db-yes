@@ -242,7 +242,24 @@ public enum CartPlacement {
                 LOGGER.warn("Could not notify inventory after normalizing a minecart reference", failure);
             }
         }
-        return keptSlot >= 0 && countPickupReferences(transaction.inventory, id) == 1;
+        if (keptSlot < 0) {
+            ItemStack recovered = transaction.reference.copy();
+            recovered.setCount(1);
+            int restoreSlot = transaction.slot >= 0 && transaction.slot < transaction.inventory.getContainerSize()
+                && transaction.inventory.getItem(transaction.slot).isEmpty()
+                ? transaction.slot : transaction.inventory.getFreeSlot();
+            if (restoreSlot < 0) {
+                return false;
+            }
+            try {
+                transaction.inventory.setItem(restoreSlot, recovered);
+                transaction.inventory.setChanged();
+            } catch (RuntimeException failure) {
+                LOGGER.warn("Could not restore a minecart reference after a removal callback", failure);
+                return false;
+            }
+        }
+        return countPickupReferences(transaction.inventory, id) == 1;
     }
 
     private static int countPickupReferences(Inventory inventory, UUID id) {

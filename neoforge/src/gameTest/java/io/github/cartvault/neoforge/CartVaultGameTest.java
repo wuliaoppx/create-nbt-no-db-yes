@@ -354,6 +354,7 @@ public final class CartVaultGameTest {
             test("pickupcartleaveexception", fixture -> fixture.pickupLeaveException(true)),
             test("pickupstopcalledonce", Fixture::pickupStopCalledOnce),
             test("pickupreentrantstop", Fixture::pickupReentrantStop),
+            test("pickupleavereferenceremoved", Fixture::pickupLeaveClearsReference),
             test("safecartdiscarddisassembles", Fixture::safeCartDiscardDisassembles),
             test("safecarthitdisassembles", Fixture::safeCartHitDisassembles),
             test("loadedtoolbox", f -> f.toolbox(false)),
@@ -1929,6 +1930,36 @@ public final class CartVaultGameTest {
                 "Successful dismount callback left a copied reference in the inventory");
             helper.assertTrue(inventory.items.stream().anyMatch(stack -> stack.is(Items.IRON_INGOT) && stack.getCount() == 3),
                 "Reference deduplication overwrote the callback replacement stack");
+            CartStore.closeServer(level.getServer());
+            assertStorage(place(reference).getContraption());
+        }
+
+        private void pickupLeaveClearsReference() throws IOException {
+            AbstractMinecart cart = pair(assembly, Type.RIDEABLE);
+            var inventory = player.getInventory();
+            AtomicInteger cleared = new AtomicInteger();
+            Consumer<EntityLeaveLevelEvent> removeReference = event -> {
+                if (event.getEntity() != assembly) {
+                    return;
+                }
+                for (int slot = 0; slot < inventory.items.size(); slot++) {
+                    ItemStack item = inventory.getItem(slot);
+                    if (item.getItem() instanceof MinecartContraptionItem && CartPayloads.hasReference(item)) {
+                        inventory.setItem(slot, ItemStack.EMPTY);
+                        cleared.incrementAndGet();
+                        return;
+                    }
+                }
+            };
+            NeoForge.EVENT_BUS.addListener(EntityLeaveLevelEvent.class, removeReference);
+            ItemStack reference;
+            try {
+                reference = wrench(cart, true);
+            } finally {
+                NeoForge.EVENT_BUS.unregister(removeReference);
+            }
+            helper.assertTrue(cleared.get() == 1 && CartPayloads.hasReference(reference) && reference.getCount() == 1,
+                "Pickup did not restore its reference after an entity-leave callback cleared the inventory slot");
             CartStore.closeServer(level.getServer());
             assertStorage(place(reference).getContraption());
         }

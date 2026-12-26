@@ -8,7 +8,8 @@ import net.minecraft.world.entity.vehicle.minecart.AbstractMinecart;
 /** Only intercept the synchronous operation under test, never world setup or subsequent cases. */
 public final class FailureGate {
     enum Point { CART, MOUNT, ASSEMBLY, REMOVE_BASE, MOVE_SOURCE, MOVE_SOURCE_LEAVE_ONCE,
-        THROW_AFTER_ASSEMBLY, PICKUP_REMOVE, PICKUP_REMOVE_TWICE, PICKUP_INFLATE_STACK, DROP, NO_SPAWN }
+        THROW_AFTER_ASSEMBLY, PICKUP_REMOVE, PICKUP_REMOVE_TWICE, PICKUP_INFLATE_STACK,
+        PICKUP_CLEAR_REFERENCE, DROP, NO_SPAWN }
 
     private static final ScopedValue<FailureGate> ACTIVE = ScopedValue.newInstance();
     private final Point point;
@@ -35,7 +36,7 @@ public final class FailureGate {
             : point == Point.PICKUP_REMOVE || point == Point.PICKUP_REMOVE_TWICE
                 || point == Point.MOVE_SOURCE_LEAVE_ONCE ? 2 : 1;
         int observed = point == Point.PICKUP_REMOVE || point == Point.PICKUP_REMOVE_TWICE
-            || point == Point.PICKUP_INFLATE_STACK
+            || point == Point.PICKUP_INFLATE_STACK || point == Point.PICKUP_CLEAR_REFERENCE
             || point == Point.MOVE_SOURCE_LEAVE_ONCE ? gate.removalHits : gate.hits;
         if ((observed != expected || point == Point.MOVE_SOURCE_LEAVE_ONCE && gate.hits != 1)
             && !(point == Point.DROP && gate.hits == 0)) {
@@ -77,7 +78,8 @@ public final class FailureGate {
                 yield false;
             }
             case DROP -> entity instanceof ItemEntity && gate.firstHit();
-            case MOUNT, THROW_AFTER_ASSEMBLY, PICKUP_REMOVE, PICKUP_REMOVE_TWICE, PICKUP_INFLATE_STACK -> false;
+            case MOUNT, THROW_AFTER_ASSEMBLY, PICKUP_REMOVE, PICKUP_REMOVE_TWICE, PICKUP_INFLATE_STACK,
+                PICKUP_CLEAR_REFERENCE -> false;
         };
     }
 
@@ -87,11 +89,16 @@ public final class FailureGate {
         }
         var gate = ACTIVE.get();
         if (gate.point != Point.PICKUP_REMOVE && gate.point != Point.PICKUP_REMOVE_TWICE
-            && gate.point != Point.PICKUP_INFLATE_STACK && gate.point != Point.MOVE_SOURCE_LEAVE_ONCE) {
+            && gate.point != Point.PICKUP_INFLATE_STACK && gate.point != Point.PICKUP_CLEAR_REFERENCE
+            && gate.point != Point.MOVE_SOURCE_LEAVE_ONCE) {
             return false;
         }
         int hit = ++gate.removalHits;
         if (gate.point == Point.PICKUP_INFLATE_STACK && hit == 1) {
+            gate.moveSource.run();
+            return false;
+        }
+        if (gate.point == Point.PICKUP_CLEAR_REFERENCE && hit == 1) {
             gate.moveSource.run();
             return false;
         }

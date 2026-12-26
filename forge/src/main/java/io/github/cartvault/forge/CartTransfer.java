@@ -239,16 +239,17 @@ public final class CartTransfer {
             player.displayClientMessage(Component.translatable("cart_vault.delivery_failed"), true);
             return;
         }
+        ItemStack recovery = reference.copy();
         try {
             inventory.setItem(slot, reference);
             if (!ItemStack.matches(inventory.getItem(slot), reference)) {
-                rollbackReference(inventory, slot, reference);
+                rollbackReference(inventory, slot, reference, recovery);
                 player.displayClientMessage(Component.translatable("cart_vault.delivery_failed"), true);
                 return;
             }
             inventory.setChanged();
         } catch (RuntimeException failure) {
-            rollbackReference(inventory, slot, reference);
+            rollbackReference(inventory, slot, reference, recovery);
             LOGGER.warn("Minecart contraption inventory delivery failed at {}", cart.blockPosition(), failure);
             player.displayClientMessage(Component.translatable("cart_vault.delivery_failed"), true);
             return;
@@ -262,12 +263,12 @@ public final class CartTransfer {
                 LOGGER.warn("Failed to detach minecart contraption after pickup at {}", cart.blockPosition(), failure);
             }
             if (assembly.getVehicle() == cart || cart.getPassengers().contains(assembly)) {
-                rollbackReference(inventory, slot, reference);
+                rollbackReference(inventory, slot, reference, recovery);
                 player.displayClientMessage(Component.translatable("cart_vault.pickup_failed"), true);
                 return;
             }
-            if (!normalizeReference(inventory, slot, reference)) {
-                rollbackReference(inventory, slot, reference);
+            if (!normalizeReference(inventory, slot, recovery)) {
+                rollbackReference(inventory, slot, reference, recovery);
                 if (!restoreMountedPair(assembly, cart, cart.blockPosition())) {
                     LOGGER.error("Could not restore minecart after duplicate-reference cleanup at {}", cart.blockPosition());
                 }
@@ -278,9 +279,9 @@ public final class CartTransfer {
                 discardFromLevel(level, cart, cart.blockPosition(), "minecart");
             } else {
                 if (restoreMountedPair(assembly, cart, cart.blockPosition())) {
-                    rollbackReference(inventory, slot, reference);
+                    rollbackReference(inventory, slot, reference, recovery);
                 } else if (assembly.isAlive()) {
-                    rollbackReference(inventory, slot, reference);
+                    rollbackReference(inventory, slot, reference, recovery);
                     LOGGER.error("Minecart pickup cleanup kept a live assembly at {} after reference rollback",
                         cart.blockPosition());
                 } else {
@@ -295,7 +296,7 @@ public final class CartTransfer {
                 player.displayClientMessage(Component.translatable("cart_vault.pickup_failed"), true);
                 return;
             }
-            if (!normalizeReference(inventory, slot, reference)) {
+            if (!normalizeReference(inventory, slot, recovery)) {
                 LOGGER.error("Could not confirm one delivered minecart reference after cleanup at {}", cart.blockPosition());
             }
         } finally {
@@ -420,10 +421,10 @@ public final class CartTransfer {
         return removedFromLevel(level, entity);
     }
 
-    private static void rollbackReference(Inventory inventory, int slot, ItemStack reference) {
+    private static void rollbackReference(Inventory inventory, int slot, ItemStack reference, ItemStack recovery) {
         UUID id;
         try {
-            id = CartPayloads.referenceId(reference);
+            id = CartPayloads.referenceId(recovery);
         } catch (IOException | RuntimeException failure) {
             id = null;
         }
@@ -455,10 +456,10 @@ public final class CartTransfer {
         }
     }
 
-    private static boolean normalizeReference(Inventory inventory, int slot, ItemStack reference) {
+    private static boolean normalizeReference(Inventory inventory, int slot, ItemStack recoveryReference) {
         UUID id;
         try {
-            id = CartPayloads.referenceId(reference);
+            id = CartPayloads.referenceId(recoveryReference);
         } catch (IOException | RuntimeException failure) {
             return false;
         }
@@ -468,7 +469,7 @@ public final class CartTransfer {
         for (var compartment : List.of(inventory.items, inventory.armor, inventory.offhand)) {
             for (int index = 0; index < compartment.size(); index++) {
                 ItemStack candidate = compartment.get(index);
-                if (!(candidate == reference || candidate.getItem() instanceof MinecartContraptionItem
+                if (!(candidate.getItem() instanceof MinecartContraptionItem
                     && CartPayloads.hasReference(candidate) && matchesReference(candidate, id))) {
                     continue;
                 }
@@ -493,7 +494,21 @@ public final class CartTransfer {
             }
         }
         if (keptIndex < 0) {
-            return false;
+            ItemStack recovered = recoveryReference.copy();
+            recovered.setCount(1);
+            int restoreSlot = slot >= 0 && slot < inventory.items.size() && inventory.items.get(slot).isEmpty()
+                ? slot : inventory.getFreeSlot();
+            if (restoreSlot < 0) {
+                return false;
+            }
+            try {
+                inventory.setItem(restoreSlot, recovered);
+                inventory.setChanged();
+            } catch (RuntimeException failure) {
+                LOGGER.warn("Could not restore a minecart reference after a removal callback", failure);
+                return false;
+            }
+            return countReferences(inventory, id) == 1;
         }
         if (changed) {
             try {

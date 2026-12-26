@@ -45,6 +45,7 @@ def check_scenarios(platform, text, log):
         required = set('''compact-pickup-stone compact-pickup-barrel compact-pickup-tank
             compact-pickup-pickup-removal-exhausted-retry bearing-before-after-tick
             rollback-spoofed-reference-preserved pickup-reference-stack-normalized
+            pickup-cleared-reference-restored
             bearing-child-boundary
             bearing-child-fluid-safety
             bearing-child-tank-drain-halfturn bearing-child-tank-empty-halfturn bearing-child-tank-fill-halfturn

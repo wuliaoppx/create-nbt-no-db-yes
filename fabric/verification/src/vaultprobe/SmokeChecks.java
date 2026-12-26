@@ -559,6 +559,31 @@ public final class SmokeChecks {
         });
 
         level.setBlockAndUpdate(BASE.above(), Blocks.BARREL.defaultBlockState());
+        var cleared = mountExisting(EntityType.MINECART);
+        cleared.inventory().setItem(0, diamonds());
+        ItemStack[] recoveredReference = { ItemStack.EMPTY };
+        FailureGate.exercise(Point.PICKUP_CLEAR_REFERENCE,
+            () -> recoveredReference[0] = capture(cleared), () -> {
+                for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+                    if (CartVault.hasReference(inventory.getItem(slot))) {
+                        inventory.setItem(slot, ItemStack.EMPTY);
+                        return;
+                    }
+                }
+                throw new AssertionError("Removal callback could not find the delivered UUID reference");
+            });
+        check(CartVault.hasReference(recoveredReference[0]) && recoveredReference[0].getCount() == 1,
+            "pickup must restore its UUID reference after a removal callback clears the player inventory");
+        restore(recoveredReference[0], Direction.NORTH, "pickup-cleared-reference-restored", restored -> {
+            checkBarrel(restored.inventory());
+            restored.assembly().disassemble();
+            var barrel = (BarrelBlockEntity) level.getBlockEntity(RAIL.above());
+            checkBarrel(barrel);
+            barrel.clearContent();
+            level.setBlockAndUpdate(RAIL.above(), Blocks.AIR.defaultBlockState());
+        });
+
+        level.setBlockAndUpdate(BASE.above(), Blocks.BARREL.defaultBlockState());
         var persistent = mountExisting(EntityType.MINECART);
         persistent.inventory().setItem(0, diamonds());
         var before = snapshot();
