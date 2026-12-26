@@ -14,6 +14,8 @@ import com.zurrtum.create.content.fluids.tank.storage.FluidTankMountedStorage;
 import com.zurrtum.create.content.kinetics.deployer.DeployerPlayer;
 import com.zurrtum.create.infrastructure.fluids.FluidStack;
 import io.github.cartvault.fabric.mixin.FurnaceFuelAccessor;
+import io.github.cartvault.fabric.CartVault;
+import io.github.cartvault.fabric.CartPlacement;
 import io.github.cartvault.storage.CartStore;
 import io.github.cartvault.fabric.LandingChecks;
 import net.minecraft.core.BlockPos;
@@ -156,6 +158,7 @@ public final class SmokeChecks {
                 place(route, legacy, null, point, "legacy rollback " + point);
             }
         }
+        place(Route.HAND, stored, null, Point.MOVE_SOURCE_LEAVE_ONCE, "source change with rollback cleanup retry");
         check(Files.exists(record), "file remains for other references");
 
         var barrel = assemble(Blocks.BARREL);
@@ -197,6 +200,9 @@ public final class SmokeChecks {
         heightRetry(true, "height-uuid-retry");
         heightRetry(false, "height-direct-retry");
         unsafeHeightPickup();
+        pickupStopOnce();
+        pickupReentrantStop();
+        pickupRemovalRetry();
         bearingChild();
     }
 
@@ -429,6 +435,154 @@ public final class SmokeChecks {
         ok("bearing-before-after-tick");
     }
 
+    private void pickupStopOnce() throws Exception {
+        class CountingContraption extends MountedContraption {
+            private int stops;
+            private Runnable onFirstStop;
+
+            @Override
+            public void stop(net.minecraft.world.level.Level world) {
+                if (++stops > 1) {
+                    throw new IllegalStateException("Injected duplicate actor stop during pickup");
+                }
+                super.stop(world);
+                if (onFirstStop != null) {
+                    onFirstStop.run();
+                }
+            }
+        }
+        var mounted = new CountingContraption();
+        level.setBlockAndUpdate(BASE.above(), Blocks.BARREL.defaultBlockState());
+        var fixture = mountExisting(EntityType.MINECART, mounted);
+        fixture.inventory().setItem(0, diamonds());
+        var reference = capture(fixture);
+        check(mounted.stops == 1, "pickup must stop moving actors exactly once");
+        restore(reference, Direction.NORTH, "pickup-stop-once", restored -> {
+            checkBarrel(restored.inventory());
+            restored.assembly().disassemble();
+            var barrel = (BarrelBlockEntity) level.getBlockEntity(RAIL.above());
+            checkBarrel(barrel);
+            barrel.clearContent();
+            level.setBlockAndUpdate(RAIL.above(), Blocks.AIR.defaultBlockState());
+        });
+    }
+
+    private void pickupReentrantStop() throws Exception {
+        class ReentrantContraption extends MountedContraption {
+            private int stops;
+            private Runnable onFirstStop;
+
+            @Override
+            public void stop(net.minecraft.world.level.Level world) {
+                if (++stops > 1) {
+                    throw new IllegalStateException("Injected duplicate actor stop during pickup");
+                }
+                super.stop(world);
+                onFirstStop.run();
+            }
+        }
+        var mounted = new ReentrantContraption();
+        level.setBlockAndUpdate(BASE.above(), Blocks.BARREL.defaultBlockState());
+        var fixture = mountExisting(EntityType.MINECART, mounted);
+        InteractionResult[] nested = { null };
+        mounted.onFirstStop = () -> nested[0] = MinecartContraptionItem.wrenchCanBeUsedToPickUpMinecartContraptions(
+            player, MAIN_HAND, fixture.cart());
+        var reference = capture(fixture);
+        check(nested[0] == InteractionResult.FAIL && mounted.stops == 1
+            && !CartPlacement.isPickupInProgress(fixture.assembly()),
+            "reentrant actor-stop pickup must be refused without duplicating the reference");
+        restore(reference, Direction.NORTH, "pickup-reentrant-stop", restored -> {
+            restored.assembly().disassemble();
+            var barrel = (BarrelBlockEntity) level.getBlockEntity(RAIL.above());
+            if (barrel != null) {
+                barrel.clearContent();
+            }
+            level.setBlockAndUpdate(RAIL.above(), Blocks.AIR.defaultBlockState());
+        });
+    }
+
+    private void pickupRemovalRetry() throws Exception {
+        level.setBlockAndUpdate(BASE.above(), Blocks.BARREL.defaultBlockState());
+        var fixture = mountExisting(EntityType.MINECART);
+        fixture.inventory().setItem(0, diamonds());
+        ItemStack[] reference = { ItemStack.EMPTY };
+        FailureGate.exercise(Point.PICKUP_REMOVE, () -> reference[0] = capture(fixture));
+        check(CartVault.hasReference(reference[0]) && fixture.cart().isRemoved() && fixture.assembly().isRemoved()
+            && !CartPlacement.isPickupInProgress(fixture.assembly()),
+            "pickup removal retry must unregister both entities and release its reservation");
+        restore(reference[0], Direction.NORTH, "pickup-removal-retry", restored -> {
+            checkBarrel(restored.inventory());
+            restored.assembly().disassemble();
+            var barrel = (BarrelBlockEntity) level.getBlockEntity(RAIL.above());
+            checkBarrel(barrel);
+            barrel.clearContent();
+            level.setBlockAndUpdate(RAIL.above(), Blocks.AIR.defaultBlockState());
+        });
+        var spoofed = new ItemStack(Items.BOOK);
+        UUID referenceId = CartVault.referenceId(reference[0]);
+        CustomData.update(DataComponents.CUSTOM_DATA, spoofed,
+            tag -> tag.store("cart_vault", UUIDUtil.CODEC, referenceId));
+        var inventory = player.getInventory();
+        inventory.clearContent();
+        inventory.setItem(0, reference[0].copy());
+        inventory.setItem(1, spoofed);
+        CartPlacement.rollbackPickupReference(inventory, reference[0]);
+        check(inventory.getItem(0).isEmpty() && ItemStack.matches(spoofed, inventory.getItem(1)),
+            "reference rollback must preserve an ordinary item carrying a colliding custom UUID");
+        inventory.clearContent();
+        ok("rollback-spoofed-reference-preserved");
+
+        level.setBlockAndUpdate(BASE.above(), Blocks.BARREL.defaultBlockState());
+        var inflated = mountExisting(EntityType.MINECART);
+        inflated.inventory().setItem(0, diamonds());
+        ItemStack[] normalized = { ItemStack.EMPTY };
+        FailureGate.exercise(Point.PICKUP_INFLATE_STACK, () -> normalized[0] = capture(inflated), () -> {
+            for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+                ItemStack candidate = inventory.getItem(slot);
+                if (CartVault.hasReference(candidate)) {
+                    candidate.setCount(2);
+                    inventory.setItem(inventory.getFreeSlot(), candidate.copy());
+                    return;
+                }
+            }
+            throw new AssertionError("Pickup did not deliver its reference before the assembly removal hook");
+        });
+        check(normalized[0].getCount() == 1 && CartVault.hasReference(normalized[0]),
+            "pickup normalization must reduce an inflated UUID reference stack to one");
+        restore(normalized[0], Direction.NORTH, "pickup-reference-stack-normalized", restored -> {
+            checkBarrel(restored.inventory());
+            restored.assembly().disassemble();
+            var barrel = (BarrelBlockEntity) level.getBlockEntity(RAIL.above());
+            checkBarrel(barrel);
+            barrel.clearContent();
+            level.setBlockAndUpdate(RAIL.above(), Blocks.AIR.defaultBlockState());
+        });
+
+        level.setBlockAndUpdate(BASE.above(), Blocks.BARREL.defaultBlockState());
+        var persistent = mountExisting(EntityType.MINECART);
+        persistent.inventory().setItem(0, diamonds());
+        var before = snapshot();
+        FailureGate.exercise(Point.PICKUP_REMOVE_TWICE, () -> check(
+            MinecartContraptionItem.wrenchCanBeUsedToPickUpMinecartContraptions(player, MAIN_HAND, persistent.cart())
+                == InteractionResult.FAIL,
+            "pickup removal exhaustion must reject the delivery"));
+        persistent.checkMounted(level);
+        check(before.equals(snapshot())
+            && player.getInventory().countItem(AllItems.MINECART_CONTRAPTION) == 0
+            && !CartPlacement.isPickupInProgress(persistent.assembly()),
+            "failed pickup removal must retain one mounted pair without delivering a duplicate reference");
+        checkBarrel(persistent.inventory());
+        var recovered = pickup(persistent, "pickup-removal-exhausted-retry");
+        restore(recovered, Direction.NORTH, "pickup-removal-exhausted-retry", restored -> {
+            checkBarrel(restored.inventory());
+            restored.assembly().disassemble();
+            var barrel = (BarrelBlockEntity) level.getBlockEntity(RAIL.above());
+            checkBarrel(barrel);
+            barrel.clearContent();
+            level.setBlockAndUpdate(RAIL.above(), Blocks.AIR.defaultBlockState());
+        });
+    }
+
     private void unsafeHeightPickup() throws Exception {
         String label = "unsafe-height-pickup";
         level.setBlockAndUpdate(BASE.above(), Blocks.BARREL.defaultBlockState());
@@ -541,7 +695,10 @@ public final class SmokeChecks {
     }
 
     Cart mountExisting(EntityType<? extends AbstractMinecart> type) throws Exception {
-        var mounted = new MountedContraption();
+        return mountExisting(type, new MountedContraption());
+    }
+
+    private Cart mountExisting(EntityType<? extends AbstractMinecart> type, MountedContraption mounted) throws Exception {
         check(mounted.assemble(level, BASE), "Create assembly: " + level.getBlockState(BASE.above()));
         mounted.removeBlocksFromWorld(level, BlockPos.ZERO);
         mounted.startMoving(level); // initialize actor contexts before the wrench calls stop()
@@ -590,7 +747,9 @@ public final class SmokeChecks {
             : type == EntityType.CHEST_MINECART ? AllItems.CHEST_MINECART_CONTRAPTION : AllItems.MINECART_CONTRAPTION;
         check(MinecartContraptionItem.wrenchCanBeUsedToPickUpMinecartContraptions(player, MAIN_HAND, fixture.cart())
             == InteractionResult.SUCCESS, "wrench pickup succeeds");
-        check(fixture.cart().isRemoved() && fixture.assembly().isRemoved(), "pickup discards mounted entities");
+        check(fixture.cart().isRemoved() && fixture.assembly().isRemoved()
+            && level.getEntity(fixture.cart().getId()) == null && level.getEntity(fixture.assembly().getId()) == null,
+            "pickup unregisters both mounted entities");
         check(before.drops().equals(snapshot().drops()), "pickup does not also drop a copy");
         var inventory = player.getInventory();
         check(inventory.countItem(expected) == 1, "pickup delivers exactly one " + expected);
@@ -699,7 +858,7 @@ public final class SmokeChecks {
                 level.getBlockState(pos).tick(level, pos, level.getRandom());
             }
         };
-        if (point == Point.MOVE_SOURCE) {
+        if (point == Point.MOVE_SOURCE || point == Point.MOVE_SOURCE_LEAVE_ONCE) {
             FailureGate.exercise(point, attempt, () -> {
                 var moved = slot(route).copy();
                 if (route == Route.HAND) {
@@ -717,7 +876,7 @@ public final class SmokeChecks {
         } else {
             FailureGate.exercise(point, attempt);
         }
-        boolean moved = point == Point.MOVE_SOURCE;
+        boolean moved = point == Point.MOVE_SOURCE || point == Point.MOVE_SOURCE_LEAVE_ONCE;
         check(!moved || slot(route).isEmpty(), label + ": callback's source slot was refilled");
         var remaining = !moved ? slot(route) : route == Route.HAND ? player.getOffhandItem() : dispenser.getItem(8);
         check(legacy && success ? remaining.isEmpty() : ItemStack.matches(item, remaining), label + ": slot mismatch");

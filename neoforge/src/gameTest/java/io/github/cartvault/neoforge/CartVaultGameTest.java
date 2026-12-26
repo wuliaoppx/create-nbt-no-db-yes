@@ -85,6 +85,8 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
+import net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent;
+import net.neoforged.neoforge.event.entity.EntityMountEvent;
 import net.neoforged.neoforge.event.entity.item.ItemTossEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.fluids.FluidStack;
@@ -236,6 +238,7 @@ public final class CartVaultGameTest {
             test("inlinejoincancel", f -> f.rejectJoin(Source.INLINE, Interrupt.CANCEL)),
             test("uuidjoinremove", f -> f.rejectJoin(Source.HAND, Interrupt.REMOVE_CART)),
             test("uuidjoinsourceswap", f -> f.rejectJoin(Source.HAND, Interrupt.MOVE_STACK)),
+            test("uuidjoinleavecleanupretry", Fixture::sourceChangedLeaveCleanupRetry),
             test("dispenserjoincancel", f -> f.rejectJoin(Source.DISPENSER, Interrupt.CANCEL)),
             test("dispenserjoinremove", f -> f.rejectJoin(Source.DISPENSER, Interrupt.REMOVE_CART)),
             test("dispenserjoinexception", f -> f.rejectJoin(Source.DISPENSER, Interrupt.THROW)),
@@ -344,6 +347,13 @@ public final class CartVaultGameTest {
             test("unsafeassemblydiscardkeepspair", f -> f.unsafeAssemblyRemovalKeepsPair(OrientedContraptionEntity::discard)),
             test("unsafeassemblykillkeepspair", f -> f.unsafeAssemblyRemovalKeepsPair(OrientedContraptionEntity::kill)),
             test("unsafecartpickupsingle", Fixture::unsafeCartPickupSingleReference),
+            test("pickupunmountexception", Fixture::pickupUnmountException),
+            test("pickupmovedreference", Fixture::pickupMovedReference),
+            test("pickupcopiedreference", Fixture::pickupCopiedReference),
+            test("pickupleaveexception", fixture -> fixture.pickupLeaveException(false)),
+            test("pickupcartleaveexception", fixture -> fixture.pickupLeaveException(true)),
+            test("pickupstopcalledonce", Fixture::pickupStopCalledOnce),
+            test("pickupreentrantstop", Fixture::pickupReentrantStop),
             test("safecartdiscarddisassembles", Fixture::safeCartDiscardDisassembles),
             test("safecarthitdisassembles", Fixture::safeCartHitDisassembles),
             test("loadedtoolbox", f -> f.toolbox(false)),
@@ -510,7 +520,9 @@ public final class CartVaultGameTest {
                 }
                 return ItemStack.EMPTY;
             }
-            helper.assertTrue(event.isCanceled() && cart.isRemoved() && passenger.isRemoved(), "Wrench did not remove fixture");
+            helper.assertTrue(event.isCanceled() && event.getCancellationResult() == InteractionResult.SUCCESS
+                && cart.isRemoved() && passenger.isRemoved() && level.getEntity(cart.getUUID()) == null
+                && level.getEntity(passenger.getUUID()) == null, "Wrench did not unregister both entities");
             helper.assertTrue(delivered.size() == 1 && delivered.get(0).getCount() == 1 && CartPayloads.hasReference(delivered.get(0)),
                 "Expected exactly one reference");
             return player.getInventory().removeItemNoUpdate(items.indexOf(delivered.get(0)));
@@ -1798,6 +1810,193 @@ public final class CartVaultGameTest {
                 "Unsafe pickup reference did not place once without loose cargo");
         }
 
+        private void pickupMovedReference() throws IOException {
+            AbstractMinecart cart = pair(assembly, Type.RIDEABLE);
+            var inventory = player.getInventory();
+            AtomicInteger moved = new AtomicInteger(-1);
+            UUID unrelatedId = UUID.randomUUID();
+            Consumer<EntityMountEvent> interrupt = event -> {
+                if (event.getEntityMounting() != assembly || !event.isDismounting()) {
+                    return;
+                }
+                for (int slot = 0; slot < inventory.items.size(); slot++) {
+                    ItemStack item = inventory.getItem(slot);
+                    if (item.getItem() instanceof MinecartContraptionItem && CartPayloads.hasReference(item)) {
+                        ItemStack inflated = item.copy();
+                        inflated.setCount(2);
+                        inventory.setItem(inventory.getFreeSlot(), inflated);
+                        inventory.setItem(inventory.getFreeSlot(), item.copy());
+                        inventory.setItem(inventory.items.size(), item.copy());
+                        inventory.setItem(inventory.getContainerSize() - 1, item.copy());
+                        ItemStack unrelated = item.copy();
+                        CustomData.update(DataComponents.CUSTOM_DATA, unrelated, tag -> tag.putUUID("cart_vault", unrelatedId));
+                        inventory.setItem(inventory.items.size() + 1, unrelated);
+                        inventory.setItem(slot, new ItemStack(Items.IRON_INGOT, 3));
+                        moved.set(slot);
+                        throw new IllegalStateException("Injected dismount failure after inventory sort");
+                    }
+                }
+            };
+            NeoForge.EVENT_BUS.addListener(EntityMountEvent.class, interrupt);
+            try {
+                wrench(cart, false);
+            } finally {
+                NeoForge.EVENT_BUS.unregister(interrupt);
+            }
+            helper.assertTrue(moved.get() >= 0 && inventory.getItem(moved.get()).is(Items.IRON_INGOT)
+                && inventory.getItem(moved.get()).getCount() == 3, "Pickup rollback overwrote the replacement stack");
+            helper.assertTrue(inventory.getItem(inventory.items.size()).isEmpty()
+                && inventory.getItem(inventory.getContainerSize() - 1).isEmpty()
+                && CartPayloads.referenceId(inventory.getItem(inventory.items.size() + 1)).equals(unrelatedId),
+                "Pickup rollback did not clear moved UUID copies across all inventory compartments");
+            helper.assertTrue(!CartTransfer.isPending(assembly) && cart.getFirstPassenger() == assembly,
+                "Interrupted pickup retained a removal guard or lost its passenger");
+            ItemStack retry = wrench(cart, true);
+            CartStore.closeServer(level.getServer());
+            assertStorage(place(retry).getContraption());
+        }
+
+        private void pickupLeaveException(boolean baseCart) {
+            AbstractMinecart cart = pair(assembly, Type.RIDEABLE);
+            AtomicInteger attempts = new AtomicInteger();
+            Consumer<EntityLeaveLevelEvent> interrupt = event -> {
+                if (event.getEntity() == (baseCart ? cart : assembly) && attempts.incrementAndGet() == 1) {
+                    throw new IllegalStateException("Injected pickup leave failure");
+                }
+            };
+            NeoForge.EVENT_BUS.addListener(EntityLeaveLevelEvent.class, interrupt);
+            ItemStack reference;
+            try {
+                reference = wrench(cart, true);
+            } finally {
+                NeoForge.EVENT_BUS.unregister(interrupt);
+            }
+            helper.assertTrue(attempts.get() == 2, "Leave callback was not retried exactly once");
+            helper.assertTrue(!reference.isEmpty() && CartPayloads.hasReference(reference),
+                "Pickup did not preserve one external payload reference");
+            helper.assertTrue(assembly.isRemoved() && cart.isRemoved()
+                && level.getEntitiesOfClass(AbstractMinecart.class, area).isEmpty()
+                && level.getEntitiesOfClass(OrientedContraptionEntity.class, area).isEmpty(),
+                "Pickup leave failure left a cart or assembly in the world");
+            System.out.println("CART_VAULT_PICKUP_LEAVE_EXCEPTION base=" + baseCart + " reference=1 cart=0 assembly=0");
+        }
+
+        private void pickupCopiedReference() throws IOException {
+            AbstractMinecart cart = pair(assembly, Type.RIDEABLE);
+            var inventory = player.getInventory();
+            AtomicInteger copied = new AtomicInteger();
+            Consumer<EntityMountEvent> duplicate = event -> {
+                if (event.getEntityMounting() != assembly || !event.isDismounting()) {
+                    return;
+                }
+                for (int slot = 0; slot < inventory.items.size(); slot++) {
+                    ItemStack item = inventory.getItem(slot);
+                    if (item.getItem() instanceof MinecartContraptionItem && CartPayloads.hasReference(item)) {
+                        inventory.setItem(inventory.getFreeSlot(), item.copy());
+                        inventory.setItem(inventory.getFreeSlot(), item.copy());
+                        inventory.setItem(slot, new ItemStack(Items.IRON_INGOT, 3));
+                        copied.incrementAndGet();
+                        return;
+                    }
+                }
+            };
+            Consumer<EntityLeaveLevelEvent> duplicateOnLeave = event -> {
+                if (event.getEntity() != assembly) {
+                    return;
+                }
+                for (int slot = 0; slot < inventory.items.size(); slot++) {
+                    ItemStack item = inventory.getItem(slot);
+                    if (item.getItem() instanceof MinecartContraptionItem && CartPayloads.hasReference(item)) {
+                        inventory.setItem(inventory.getFreeSlot(), item.copy());
+                        inventory.setItem(inventory.getFreeSlot(), item.copy());
+                        inventory.setItem(slot, new ItemStack(Items.IRON_INGOT, 3));
+                        copied.incrementAndGet();
+                        return;
+                    }
+                }
+            };
+            NeoForge.EVENT_BUS.addListener(EntityMountEvent.class, duplicate);
+            NeoForge.EVENT_BUS.addListener(EntityLeaveLevelEvent.class, duplicateOnLeave);
+            ItemStack reference;
+            try {
+                reference = wrench(cart, true);
+            } finally {
+                NeoForge.EVENT_BUS.unregister(duplicate);
+                NeoForge.EVENT_BUS.unregister(duplicateOnLeave);
+            }
+            helper.assertTrue(copied.get() == 2 && inventory.items.stream()
+                .filter(stack -> stack.getItem() instanceof MinecartContraptionItem && CartPayloads.hasReference(stack)).count() == 0,
+                "Successful dismount callback left a copied reference in the inventory");
+            helper.assertTrue(inventory.items.stream().anyMatch(stack -> stack.is(Items.IRON_INGOT) && stack.getCount() == 3),
+                "Reference deduplication overwrote the callback replacement stack");
+            CartStore.closeServer(level.getServer());
+            assertStorage(place(reference).getContraption());
+        }
+
+        private void pickupUnmountException() {
+            AbstractMinecart cart = pair(assembly, Type.RIDEABLE);
+            AtomicInteger attempts = new AtomicInteger();
+            Consumer<EntityMountEvent> interrupt = event -> {
+                if (event.getEntityMounting() == assembly && event.isDismounting() && attempts.incrementAndGet() == 1) {
+                    throw new IllegalStateException("Injected assembly dismount failure");
+                }
+            };
+            NeoForge.EVENT_BUS.addListener(EntityMountEvent.class, interrupt);
+            RuntimeException failure = null;
+            try {
+                wrench(cart, false);
+            } catch (RuntimeException expected) {
+                failure = expected;
+            } finally {
+                NeoForge.EVENT_BUS.unregister(interrupt);
+            }
+            helper.assertTrue(attempts.get() == 1, "Assembly dismount failure was not injected exactly once");
+            helper.assertTrue(failure == null, "Pickup leaked an entity dismount listener failure");
+            helper.assertTrue(cart.isAlive() && assembly.isAlive() && assembly.getVehicle() == cart
+                && cart.getFirstPassenger() == assembly && level.getEntity(cart.getUUID()) == cart
+                && level.getEntity(assembly.getUUID()) == assembly,
+                "Failed pickup damaged the mounted pair");
+            helper.assertTrue(player.getInventory().items.stream()
+                .noneMatch(stack -> stack.getItem() instanceof MinecartContraptionItem),
+                "Failed pickup kept a duplicate reference");
+            ItemStack retry = wrench(cart, true);
+            helper.assertTrue(CartPayloads.hasReference(retry) && assembly.isRemoved() && cart.isRemoved(),
+                "Pickup could not recover after the dismount listener was removed");
+            System.out.println("CART_VAULT_PICKUP_UNMOUNT_EXCEPTION reference=0 cart=1 assembly=1");
+        }
+
+        private void pickupStopCalledOnce() {
+            OrientedContraptionEntity unstable = OrientedContraptionEntity.create(level,
+                new ThrowingStopContraption(), Direction.NORTH);
+            AbstractMinecart cart = pair(unstable, Type.RIDEABLE);
+            ItemStack reference = wrench(cart, true);
+            helper.assertTrue(CartPayloads.hasReference(reference) && cart.isRemoved() && unstable.isRemoved(),
+                "Pickup failed after its initial actor stop");
+            helper.assertTrue(((ThrowingStopContraption) unstable.getContraption()).stops == 1,
+                "Pickup invoked the already-completed actor stop a second time");
+            System.out.println("CART_VAULT_PICKUP_STOP_ONCE reference=1 cart=0 assembly=0 stops=1");
+        }
+
+        private void pickupReentrantStop() {
+            ThrowingStopContraption unstableContraption = new ThrowingStopContraption();
+            OrientedContraptionEntity unstable = OrientedContraptionEntity.create(level, unstableContraption, Direction.NORTH);
+            AbstractMinecart cart = pair(unstable, Type.RIDEABLE);
+            AtomicInteger nestedAttempts = new AtomicInteger();
+            unstableContraption.onFirstStop = () -> {
+                nestedAttempts.incrementAndGet();
+                wrench(cart, false);
+            };
+            ItemStack reference = wrench(cart, true);
+            helper.assertTrue(nestedAttempts.get() == 1 && CartPayloads.hasReference(reference)
+                && unstableContraption.stops == 1
+                && !CartTransfer.isPickupInProgress(unstable) && cart.isRemoved() && unstable.isRemoved(),
+                "Reentrant actor-stop pickup duplicated the reference or retained its guard: nested="
+                    + nestedAttempts.get() + " stops=" + unstableContraption.stops + " reserved="
+                    + CartTransfer.isPickupInProgress(unstable)
+                    + " cartRemoved=" + cart.isRemoved() + " assemblyRemoved=" + unstable.isRemoved());
+            System.out.println("CART_VAULT_PICKUP_REENTRANT_STOP nested=refused reference=1 stops=1");
+        }
+
         private void safeCartDiscardDisassembles() throws IOException {
             var safe = heightRail(0);
             var source = tallBarrel(safe);
@@ -2261,6 +2460,44 @@ public final class CartVaultGameTest {
             assertDisassembledCargo();
         }
 
+        private void sourceChangedLeaveCleanupRetry() {
+            ItemStack reference = wrench(true);
+            player.setItemInHand(InteractionHand.MAIN_HAND, reference);
+            AtomicInteger joined = new AtomicInteger();
+            AtomicInteger leaveAttempts = new AtomicInteger();
+            Consumer<EntityJoinLevelEvent> moveSource = event -> {
+                if (event.getLevel() == level && event.getEntity() instanceof OrientedContraptionEntity assembly
+                    && assembly.blockPosition().equals(rail)) {
+                    joined.incrementAndGet();
+                    player.setItemInHand(InteractionHand.OFF_HAND, reference.copy());
+                    player.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+                }
+            };
+            Consumer<EntityLeaveLevelEvent> interruptCleanup = event -> {
+                if (event.getEntity() instanceof OrientedContraptionEntity assembly && assembly.blockPosition().equals(rail)
+                    && leaveAttempts.incrementAndGet() == 1) {
+                    throw new IllegalStateException("Injected placement rollback leave failure");
+                }
+            };
+            NeoForge.EVENT_BUS.addListener(EntityJoinLevelEvent.class, moveSource);
+            NeoForge.EVENT_BUS.addListener(EntityLeaveLevelEvent.class, interruptCleanup);
+            try {
+                helper.assertTrue(useHand(player, InteractionHand.MAIN_HAND, rail) == InteractionResult.FAIL,
+                    "Source change during join did not refuse placement");
+            } finally {
+                NeoForge.EVENT_BUS.unregister(moveSource);
+                NeoForge.EVENT_BUS.unregister(interruptCleanup);
+            }
+            helper.assertTrue(joined.get() == 1 && leaveAttempts.get() == 2
+                && level.getEntitiesOfClass(AbstractMinecart.class, area).isEmpty()
+                && level.getEntitiesOfClass(OrientedContraptionEntity.class, area).isEmpty()
+                && player.getMainHandItem().isEmpty() && ItemStack.matches(reference, player.getOffhandItem()),
+                "Placement rollback failed to retry cleanup or preserve the moved reference");
+            helper.assertTrue(useHand(player, InteractionHand.OFF_HAND, rail) == InteractionResult.SUCCESS
+                && player.getOffhandItem().isEmpty(), "Retained reference could not retry after cleanup");
+            assertStorage(placedPair().getContraption());
+        }
+
         private void offhandPlacement() {
             ItemStack reference = wrench(true);
             ItemStack main = new ItemStack(Items.IRON_INGOT, 9);
@@ -2294,7 +2531,7 @@ public final class CartVaultGameTest {
         }
     }
 
-    private static final class TestContraption extends MountedContraption {
+    private static class TestContraption extends MountedContraption {
         private TestContraption() {
             anchor = BlockPos.ZERO;
             bounds = new AABB(BlockPos.ZERO);
@@ -2318,6 +2555,25 @@ public final class CartVaultGameTest {
             level.setBlockAndUpdate(global, block.defaultBlockState());
             helper.assertTrue(level.getBlockEntity(global) != null, "Missing source block entity: " + block);
             addBlock(level, global, capture(level, global));
+        }
+    }
+
+    private static final class ThrowingStopContraption extends TestContraption {
+        private int stops;
+        private Runnable onFirstStop;
+
+        @Override
+        public void stop(net.minecraft.world.level.Level level) {
+            stops++;
+            if (stops > 1) {
+                throw new IllegalStateException("Injected persistent contraption stop failure");
+            }
+            if (onFirstStop != null) {
+                Runnable callback = onFirstStop;
+                onFirstStop = null;
+                callback.run();
+            }
+            super.stop(level);
         }
     }
 }

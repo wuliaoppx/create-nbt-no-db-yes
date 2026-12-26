@@ -42,7 +42,9 @@ def verify_production(jar):
 
 def check_scenarios(platform, text, log):
     if platform == 'fabric':
-        required = set('''compact-pickup-stone compact-pickup-barrel compact-pickup-tank bearing-before-after-tick
+        required = set('''compact-pickup-stone compact-pickup-barrel compact-pickup-tank
+            compact-pickup-pickup-removal-exhausted-retry bearing-before-after-tick
+            rollback-spoofed-reference-preserved pickup-reference-stack-normalized
             bearing-child-boundary
             bearing-child-fluid-safety
             bearing-child-tank-drain-halfturn bearing-child-tank-empty-halfturn bearing-child-tank-fill-halfturn
@@ -50,7 +52,7 @@ def check_scenarios(platform, text, log):
             shulker-toolbox-slot-5 shulker-toolbox-slot-2-count-2 bundle-toolbox-order
             linked-controller-frequency-slot-5
             drill-active-breaker-resume
-            unsafe-height-pickup
+            unsafe-height-pickup pickup-stop-once pickup-reentrant-stop pickup-removal-retry pickup-removal-exhausted-retry
             chest-base-loaded-rejected chest-base-empty-retry furnace-base-fuel drill-save-reload roller-save-reload
             deployer-saved-cleared deployer-saved-held toolbox-filled-filtered-empty dispenser-9-slots
             dropper-9-slots shulker-27-slots vault-shrink-empty-tail vault-capacity-retry vault-expand tank-fill-north
@@ -61,6 +63,7 @@ def check_scenarios(platform, text, log):
         required.update(f'disabled-deployer loaded={loaded} inline={inline}'
                         for loaded in ('true', 'false') for inline in ('true', 'false'))
         required.update(('blocked write', 'full inventory, drop denied', 'HAND hot cache with record temporarily absent',
+                         'HAND source change with rollback cleanup retry',
                          'DISPENSER valid sidecar', 'HAND cold barrel, 17 named diamonds through disassembly',
                          'DISPENSER cold tank, 4000 water', '65535-byte ASCII and Chinese fields and valid nested data'))
         required.update('write rejected: ' + case for case in ('65536-byte string', 'multibyte string',

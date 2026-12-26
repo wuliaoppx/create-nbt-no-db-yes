@@ -2,6 +2,8 @@ package io.github.cartvault.forge.mixin;
 
 import java.util.List;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -31,13 +33,26 @@ import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 
 @Mixin(MinecartContraptionItem.class)
 abstract class MinecartContraptionItemMixin {
+    @WrapMethod(method = "wrenchCanBeUsedToPickUpMinecartContraptions", remap = false)
+    private static void cartVault$finishPickupReservation(PlayerInteractEvent.EntityInteract event, Operation<Void> original) {
+        OrientedContraptionEntity assembly = CartTransfer.pickupAssemblyForTarget(event.getTarget());
+        boolean alreadyInProgress = assembly != null && CartTransfer.isPickupInProgress(assembly);
+        try {
+            original.call(event);
+        } finally {
+            if (assembly != null && !alreadyInProgress) {
+                CartTransfer.finishPickup(assembly);
+            }
+        }
+    }
+
     @Inject(method = "wrenchCanBeUsedToPickUpMinecartContraptions", remap = false, cancellable = true,
         locals = LocalCapture.CAPTURE_FAILHARD, at = @At(value = "INVOKE", remap = false,
             target = "Lcom/simibubi/create/content/contraptions/Contraption;stop(Lnet/minecraft/world/level/Level;)V"))
     private static void cartVault$beforeStop(PlayerInteractEvent.EntityInteract event, CallbackInfo callback,
                                              Entity target, Player player, ItemStack wrench, AbstractMinecart cart,
                                              Type type, List<Entity> passengers, OrientedContraptionEntity assembly) {
-        if (!CartTransfer.canPickup(event, cart, assembly)) {
+        if (!CartTransfer.reservePickup(event, cart, assembly)) {
             callback.cancel();
         }
     }

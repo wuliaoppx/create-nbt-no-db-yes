@@ -6,12 +6,14 @@ import com.zurrtum.create.api.behaviour.movement.MovementBehaviour;
 import com.zurrtum.create.content.contraptions.OrientedContraptionEntity;
 import com.zurrtum.create.content.contraptions.actors.psi.PortableStorageInterfaceMovement;
 import com.zurrtum.create.content.kinetics.base.BlockBreakingMovementBehaviour;
+import com.zurrtum.create.content.contraptions.mounted.MinecartContraptionItem;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.IntTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.vehicle.minecart.AbstractMinecart;
 import net.minecraft.world.item.ItemStack;
 import org.jspecify.annotations.Nullable;
@@ -22,6 +24,7 @@ import java.nio.file.NoSuchFileException;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.UUID;
 
 /** One server-side commit point for hand and dispenser placements. */
 public enum CartPlacement {
@@ -31,7 +34,20 @@ public enum CartPlacement {
     // Identity, not UUID or a thread-wide flag: callbacks can place or disassemble other carts.
     private static final Map<Entity, Boolean> PENDING = Collections.synchronizedMap(new IdentityHashMap<>());
     private static final Map<Entity, Boolean> PICKUP_REMOVALS = Collections.synchronizedMap(new IdentityHashMap<>());
+    private static final Map<Entity, PickupTransaction> PICKUP_IN_PROGRESS = Collections.synchronizedMap(new IdentityHashMap<>());
     private static final Map<Entity, Integer> APPROVED_DISASSEMBLY = Collections.synchronizedMap(new IdentityHashMap<>());
+
+    private static final class PickupTransaction {
+        private final Entity cart;
+        private Inventory inventory;
+        private ItemStack reference;
+        private int slot = -1;
+        private boolean assemblyRemovalFailed;
+
+        private PickupTransaction(Entity cart) {
+            this.cart = cart;
+        }
+    }
 
     public static boolean blockDisassembly(Entity assembly) {
         Entity pending = pendingAssembly(assembly);
@@ -127,10 +143,189 @@ public enum CartPlacement {
     }
 
     public static void allowPickupRemoval(OrientedContraptionEntity assembly) {
+        allowPickupRemoval((Entity) assembly);
+        if (assembly.getVehicle() != null) {
+            allowPickupRemoval(assembly.getVehicle());
+        }
+    }
+
+    public static void allowPickupRemoval(Entity entity) {
         synchronized (PICKUP_REMOVALS) {
-            PICKUP_REMOVALS.put(assembly, true);
-            if (assembly.getVehicle() != null) {
-                PICKUP_REMOVALS.put(assembly.getVehicle(), true);
+            PICKUP_REMOVALS.put(entity, true);
+        }
+    }
+
+    public static boolean beginPickup(OrientedContraptionEntity assembly) {
+        synchronized (PICKUP_IN_PROGRESS) {
+            return PICKUP_IN_PROGRESS.putIfAbsent(assembly, new PickupTransaction(assembly.getVehicle())) == null;
+        }
+    }
+
+    public static OrientedContraptionEntity pickupAssemblyForTarget(Entity entity) {
+        Entity cartEntity = entity instanceof OrientedContraptionEntity ? entity.getVehicle() : entity;
+        if (cartEntity instanceof AbstractMinecart cart && cart.getFirstPassenger() instanceof OrientedContraptionEntity assembly) {
+            return assembly;
+        }
+        return null;
+    }
+
+    public static boolean isPickupInProgress(OrientedContraptionEntity assembly) {
+        return PICKUP_IN_PROGRESS.containsKey(assembly);
+    }
+
+    public static void finishPickup(OrientedContraptionEntity assembly) {
+        PickupTransaction transaction;
+        synchronized (PICKUP_IN_PROGRESS) {
+            transaction = PICKUP_IN_PROGRESS.remove(assembly);
+        }
+        revokePickupRemoval(assembly);
+        if (transaction != null && transaction.cart != null) {
+            revokePickupRemoval(transaction.cart);
+        }
+    }
+
+    public static void rememberPickupReference(OrientedContraptionEntity assembly, Inventory inventory, int slot,
+        ItemStack reference) {
+        synchronized (PICKUP_IN_PROGRESS) {
+            PickupTransaction transaction = PICKUP_IN_PROGRESS.get(assembly);
+            if (transaction != null) {
+                transaction.inventory = inventory;
+                transaction.slot = slot;
+                transaction.reference = reference.copy();
+            }
+        }
+    }
+
+    public static boolean normalizePickupReference(OrientedContraptionEntity assembly) {
+        PickupTransaction transaction;
+        synchronized (PICKUP_IN_PROGRESS) {
+            transaction = PICKUP_IN_PROGRESS.get(assembly);
+        }
+        if (transaction == null || transaction.inventory == null || transaction.reference == null) {
+            return true;
+        }
+        UUID id;
+        try {
+            id = CartVault.referenceId(transaction.reference);
+        } catch (RuntimeException failure) {
+            return false;
+        }
+        if (id == null) {
+            return false;
+        }
+        int keptSlot = -1;
+        boolean changed = false;
+        for (int slot = 0; slot < transaction.inventory.getContainerSize(); slot++) {
+            ItemStack candidate = transaction.inventory.getItem(slot);
+            if (!(candidate == transaction.reference || matchesPickupReference(candidate, id))) {
+                continue;
+            }
+            if (keptSlot < 0 || slot == transaction.slot) {
+                if (keptSlot >= 0) {
+                    transaction.inventory.setItem(keptSlot, ItemStack.EMPTY);
+                    changed = true;
+                }
+                keptSlot = slot;
+                if (candidate.getCount() != 1) {
+                    candidate.setCount(1);
+                    changed = true;
+                }
+            } else {
+                transaction.inventory.setItem(slot, ItemStack.EMPTY);
+                changed = true;
+            }
+        }
+        if (changed) {
+            try {
+                transaction.inventory.setChanged();
+            } catch (RuntimeException failure) {
+                LOGGER.warn("Could not notify inventory after normalizing a minecart reference", failure);
+            }
+        }
+        return keptSlot >= 0 && countPickupReferences(transaction.inventory, id) == 1;
+    }
+
+    private static int countPickupReferences(Inventory inventory, UUID id) {
+        int count = 0;
+        for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+            ItemStack candidate = inventory.getItem(slot);
+            if (matchesPickupReference(candidate, id)) {
+                count += candidate.getCount();
+            }
+        }
+        return count;
+    }
+
+    private static boolean matchesPickupReference(ItemStack candidate, UUID id) {
+        try {
+            return candidate.getItem() instanceof MinecartContraptionItem && CartVault.hasReference(candidate)
+                && id.equals(CartVault.referenceId(candidate));
+        } catch (RuntimeException failure) {
+            return false;
+        }
+    }
+
+    public static boolean failPickupRemoval(OrientedContraptionEntity assembly) {
+        synchronized (PICKUP_IN_PROGRESS) {
+            PickupTransaction transaction = PICKUP_IN_PROGRESS.get(assembly);
+            if (transaction == null) {
+                return false;
+            }
+            transaction.assemblyRemovalFailed = true;
+            return true;
+        }
+    }
+
+    public static boolean pickupRemovalFailed(OrientedContraptionEntity assembly) {
+        synchronized (PICKUP_IN_PROGRESS) {
+            PickupTransaction transaction = PICKUP_IN_PROGRESS.get(assembly);
+            return transaction != null && transaction.assemblyRemovalFailed;
+        }
+    }
+
+    public static void rollbackFailedPickupReference(OrientedContraptionEntity assembly) {
+        PickupTransaction transaction;
+        synchronized (PICKUP_IN_PROGRESS) {
+            transaction = PICKUP_IN_PROGRESS.get(assembly);
+        }
+        if (transaction == null || transaction.inventory == null || transaction.reference == null) {
+            return;
+        }
+        if (!assembly.isAlive() || assembly.level().getEntity(assembly.getId()) != assembly
+            || transaction.cart == null || !transaction.cart.isAlive()
+            || transaction.cart.level().getEntity(transaction.cart.getId()) != transaction.cart
+            || assembly.getVehicle() != transaction.cart || !transaction.cart.hasPassenger(assembly)) {
+            LOGGER.error("Kept delivered minecart reference after incomplete pickup removal for {}", assembly.getUUID());
+            return;
+        }
+        try {
+            rollbackPickupReference(transaction.inventory, transaction.reference);
+        } catch (RuntimeException failure) {
+            LOGGER.error("Could not roll back delivered minecart reference after interrupted pickup for {}", assembly.getUUID(), failure);
+        }
+    }
+
+    public static boolean shouldSkipActorStop(Entity entity) {
+        return isPending(entity) || PICKUP_REMOVALS.containsKey(entity);
+    }
+
+    public static void rollbackPickupReference(Inventory inventory, ItemStack reference) {
+        UUID id = CartVault.referenceId(reference);
+        boolean changed = false;
+        for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+            ItemStack candidate = inventory.getItem(slot);
+            if (candidate == reference || id != null && candidate.getItem() instanceof MinecartContraptionItem
+                && CartVault.hasReference(candidate)
+                && id.equals(CartVault.referenceId(candidate))) {
+                inventory.setItem(slot, ItemStack.EMPTY);
+                changed = true;
+            }
+        }
+        if (changed) {
+            try {
+                inventory.setChanged();
+            } catch (RuntimeException failure) {
+                LOGGER.warn("Could not notify inventory after rolling back a minecart reference", failure);
             }
         }
     }
@@ -138,6 +333,12 @@ public enum CartPlacement {
     public static boolean consumePickupRemoval(Entity entity) {
         synchronized (PICKUP_REMOVALS) {
             return PICKUP_REMOVALS.remove(entity) != null;
+        }
+    }
+
+    public static void revokePickupRemoval(Entity entity) {
+        synchronized (PICKUP_REMOVALS) {
+            PICKUP_REMOVALS.remove(entity);
         }
     }
 
@@ -220,9 +421,9 @@ public enum CartPlacement {
                 if (stage != SUCCESS) {
                     // Bypass actor stop and inventory drops; keep the guard through removal callbacks.
                     if (assembly != null) {
-                        discard(assembly);
+                        discardFromLevel(level, assembly, "rejected minecart contraption");
                     }
-                    discard(cart);
+                    discardFromLevel(level, cart, "rejected minecart");
                 }
             } finally {
                 PENDING.remove(assembly);
@@ -252,18 +453,23 @@ public enum CartPlacement {
         }
     }
 
-    private static void discard(Entity entity) {
-        try {
-            if (!entity.isRemoved()) {
-                entity.setRemoved(Entity.RemovalReason.DISCARDED);
-            }
-        } catch (RuntimeException failure) {
-            LOGGER.error("Failed to clean up rejected minecart placement: {}", entity.getUUID(), failure);
-        }
-    }
-
     private static boolean registered(ServerLevel level, Entity entity) {
         return entity.isAlive() && level.getEntity(entity.getId()) == entity;
+    }
+
+    private static boolean discardFromLevel(ServerLevel level, Entity entity, String label) {
+        for (int attempt = 1; attempt <= 2 && level.getEntity(entity.getId()) == entity; attempt++) {
+            try {
+                entity.discard();
+            } catch (RuntimeException failure) {
+                LOGGER.warn("Failed to remove {} during placement rollback (attempt {})", label, attempt, failure);
+            }
+        }
+        boolean removed = level.getEntity(entity.getId()) != entity;
+        if (!removed) {
+            LOGGER.error("Placement rollback left {} {} registered", label, entity.getUUID());
+        }
+        return removed;
     }
 
     public Component failureMessage() {

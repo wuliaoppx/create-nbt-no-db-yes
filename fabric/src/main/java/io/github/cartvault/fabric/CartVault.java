@@ -130,6 +130,17 @@ public final class CartVault {
             && customData != null && customData.copyTag().contains(REFERENCE_KEY);
     }
 
+    public static @Nullable UUID referenceId(ItemStack item) {
+        if (!hasReference(item)) {
+            return null;
+        }
+        CompoundTag data = item.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY).copyTag();
+        if (!(data.get(REFERENCE_KEY) instanceof IntArrayTag id) || id.size() != 4) {
+            return null;
+        }
+        return data.read(REFERENCE_KEY, UUIDUtil.CODEC).orElse(null);
+    }
+
     static @Nullable CartPayload load(ServerLevel level, ItemStack item) throws IOException {
         CompoundTag inline = item.get(AllDataComponents.MINECRAFT_CONTRAPTION_DATA);
         if (inline != null) {

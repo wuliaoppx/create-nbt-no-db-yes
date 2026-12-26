@@ -8,6 +8,7 @@
     "MinecartContraptionItemMixin",
     "MinecartDispenserMixin",
     "ProvisionalAssemblyMixin",
+    "ContraptionActorStopAccessor",
     "CartAssemblerMixin",
     "MountedPassengerMixin",
     "MultiblockAccessor",

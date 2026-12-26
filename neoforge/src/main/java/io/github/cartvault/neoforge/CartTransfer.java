@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.NoSuchFileException;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -18,6 +19,7 @@ import com.simibubi.create.content.contraptions.data.ContraptionPickupLimiting;
 import com.simibubi.create.content.contraptions.mounted.MinecartContraptionItem;
 import com.simibubi.create.foundation.advancement.AllAdvancements;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
@@ -38,6 +40,7 @@ public final class CartTransfer {
     private static final Logger LOGGER = LogUtils.getLogger();
     // Identity, not UUID or a thread-wide flag: callbacks can place or disassemble other carts.
     private static final Map<Entity, Boolean> PENDING = Collections.synchronizedMap(new IdentityHashMap<>());
+    private static final Map<Entity, Boolean> PICKUP_IN_PROGRESS = Collections.synchronizedMap(new IdentityHashMap<>());
     private static final Map<Entity, Integer> APPROVED_DISASSEMBLY = Collections.synchronizedMap(new IdentityHashMap<>());
 
     private CartTransfer() {
@@ -156,6 +159,39 @@ public final class CartTransfer {
         return false;
     }
 
+    public static boolean reservePickup(PlayerInteractEvent.EntityInteract event, AbstractMinecart cart,
+                                        OrientedContraptionEntity assembly) {
+        synchronized (PICKUP_IN_PROGRESS) {
+            if (PICKUP_IN_PROGRESS.putIfAbsent(assembly, true) != null) {
+                event.setCancellationResult(InteractionResult.FAIL);
+                event.setCanceled(true);
+                event.getEntity().displayClientMessage(Component.translatable("cart_vault.pickup_failed"), true);
+                return false;
+            }
+        }
+        if (canPickup(event, cart, assembly)) {
+            return true;
+        }
+        finishPickup(assembly);
+        return false;
+    }
+
+    public static void finishPickup(Entity assembly) {
+        PICKUP_IN_PROGRESS.remove(assembly);
+    }
+
+    public static boolean isPickupInProgress(Entity assembly) {
+        return PICKUP_IN_PROGRESS.containsKey(assembly);
+    }
+
+    public static OrientedContraptionEntity pickupAssemblyForTarget(Entity target) {
+        Entity cartEntity = target instanceof OrientedContraptionEntity ? target.getVehicle() : target;
+        if (cartEntity instanceof AbstractMinecart cart && cart.getFirstPassenger() instanceof OrientedContraptionEntity assembly) {
+            return assembly;
+        }
+        return null;
+    }
+
     private static boolean hasBearingChild(OrientedContraptionEntity assembly) {
         Contraption parent = assembly.getContraption();
         for (Entity passenger : assembly.getPassengers()) {
@@ -204,35 +240,67 @@ public final class CartTransfer {
             player.displayClientMessage(Component.translatable("cart_vault.delivery_failed"), true);
             return;
         }
-        inventory.setItem(slot, reference);
-        if (!ItemStack.matches(inventory.getItem(slot), reference)) {
+        try {
+            inventory.setItem(slot, reference);
+            if (!ItemStack.matches(inventory.getItem(slot), reference)) {
+                rollbackReference(inventory, slot, reference);
+                player.displayClientMessage(Component.translatable("cart_vault.delivery_failed"), true);
+                return;
+            }
+            inventory.setChanged();
+        } catch (RuntimeException failure) {
+            rollbackReference(inventory, slot, reference);
+            LOGGER.warn("Minecart contraption inventory delivery failed at {}", cart.blockPosition(), failure);
             player.displayClientMessage(Component.translatable("cart_vault.delivery_failed"), true);
             return;
         }
-        inventory.setChanged();
+        ServerLevel level = (ServerLevel) assembly.level();
         PENDING.put(assembly, true);
         try {
-            assembly.discard();
-            cart.discard();
-        } catch (RuntimeException failure) {
-            LOGGER.warn("Failed to remove minecart after pickup at {}", cart.blockPosition(), failure);
-            if (assembly.isAlive() && inventory.getItem(slot) == reference) {
-                inventory.setItem(slot, ItemStack.EMPTY);
-                inventory.setChanged();
+            try {
+                assembly.removeVehicle();
+            } catch (RuntimeException failure) {
+                LOGGER.warn("Failed to detach minecart contraption after pickup at {}", cart.blockPosition(), failure);
             }
-            player.displayClientMessage(Component.translatable("cart_vault.pickup_failed"), true);
-            return;
+            if (assembly.getVehicle() == cart || cart.getPassengers().contains(assembly)) {
+                rollbackReference(inventory, slot, reference);
+                player.displayClientMessage(Component.translatable("cart_vault.pickup_failed"), true);
+                return;
+            }
+            if (!normalizeReference(inventory, slot, reference)) {
+                rollbackReference(inventory, slot, reference);
+                if (!restoreMountedPair(assembly, cart, cart.blockPosition())) {
+                    LOGGER.error("Could not restore minecart after duplicate-reference cleanup at {}", cart.blockPosition());
+                }
+                player.displayClientMessage(Component.translatable("cart_vault.delivery_failed"), true);
+                return;
+            }
+            if (removeAssemblyFromLevel(level, assembly, cart.blockPosition())) {
+                discardFromLevel(level, cart, cart.blockPosition(), "minecart");
+            } else {
+                if (restoreMountedPair(assembly, cart, cart.blockPosition())) {
+                    rollbackReference(inventory, slot, reference);
+                } else if (assembly.isAlive()) {
+                    rollbackReference(inventory, slot, reference);
+                    LOGGER.error("Minecart pickup cleanup kept a live assembly at {} after reference rollback",
+                        cart.blockPosition());
+                } else {
+                    LOGGER.error("Minecart pickup cleanup left an unmounted assembly at {} with its reference retained",
+                        cart.blockPosition());
+                }
+                player.displayClientMessage(Component.translatable("cart_vault.pickup_failed"), true);
+                return;
+            }
+            if (!removedFromLevel(level, cart)) {
+                LOGGER.error("Minecart pickup cleanup left the base cart at {} with its reference retained", cart.blockPosition());
+                player.displayClientMessage(Component.translatable("cart_vault.pickup_failed"), true);
+                return;
+            }
+            if (!normalizeReference(inventory, slot, reference)) {
+                LOGGER.error("Could not confirm one delivered minecart reference after cleanup at {}", cart.blockPosition());
+            }
         } finally {
             PENDING.remove(assembly);
-        }
-        if (!assembly.isRemoved() || !cart.isRemoved()) {
-            LOGGER.warn("Minecart pickup cleanup did not remove both entities at {}", cart.blockPosition());
-            if (assembly.isAlive() && inventory.getItem(slot) == reference) {
-                inventory.setItem(slot, ItemStack.EMPTY);
-                inventory.setChanged();
-            }
-            player.displayClientMessage(Component.translatable("cart_vault.pickup_failed"), true);
-            return;
         }
         event.setCancellationResult(InteractionResult.SUCCESS);
         if (assembly.getContraption().getBlocks().size() > 200) {
@@ -310,9 +378,9 @@ public final class CartTransfer {
                 if (!committed) {
                     // Bypass actor stop and inventory drops; keep the guard through removal callbacks.
                     if (assembly != null) {
-                        discard(assembly);
+                        discardFromLevel(level, assembly, cart.blockPosition(), "rejected minecart contraption");
                     }
-                    discard(cart);
+                    discardFromLevel(level, cart, cart.blockPosition(), "rejected minecart");
                 }
             } finally {
                 PENDING.remove(assembly);
@@ -324,14 +392,156 @@ public final class CartTransfer {
         return entity.isAlive() && level.getEntity(entity.getUUID()) == entity;
     }
 
-    private static void discard(Entity entity) {
-        try {
-            if (!entity.isRemoved()) {
-                entity.setRemoved(Entity.RemovalReason.DISCARDED);
+    private static boolean removedFromLevel(ServerLevel level, Entity entity) {
+        return level.getEntity(entity.getUUID()) != entity;
+    }
+
+    private static boolean discardFromLevel(ServerLevel level, Entity entity, BlockPos position, String label) {
+        for (int attempt = 1; attempt <= 2 && !removedFromLevel(level, entity); attempt++) {
+            try {
+                entity.discard();
+            } catch (RuntimeException failure) {
+                LOGGER.warn("Failed to remove {} after pickup at {} (attempt {})", label, position, attempt, failure);
             }
-        } catch (RuntimeException failure) {
-            LOGGER.error("Failed to clean up rejected minecart placement: {}", entity.getUUID(), failure);
         }
+        return removedFromLevel(level, entity);
+    }
+
+    private static boolean removeAssemblyFromLevel(ServerLevel level, Entity entity, BlockPos position) {
+        for (int attempt = 1; attempt <= 2 && !removedFromLevel(level, entity); attempt++) {
+            try {
+                entity.discard();
+            } catch (RuntimeException failure) {
+                LOGGER.warn("Failed to remove minecart contraption after pickup at {} (attempt {})", position, attempt, failure);
+            }
+        }
+        return removedFromLevel(level, entity);
+    }
+
+    private static void rollbackReference(Inventory inventory, int slot, ItemStack reference) {
+        UUID id;
+        try {
+            id = CartPayloads.referenceId(reference);
+        } catch (IOException | RuntimeException failure) {
+            id = null;
+        }
+        boolean changed = false;
+        for (var compartment : List.of(inventory.items, inventory.armor, inventory.offhand)) {
+            for (int index = 0; index < compartment.size(); index++) {
+                ItemStack candidate = compartment.get(index);
+                boolean matches = candidate == reference;
+                if (!matches && id != null && candidate.getItem() instanceof MinecartContraptionItem
+                    && CartPayloads.hasReference(candidate)) {
+                    try {
+                        matches = id.equals(CartPayloads.referenceId(candidate));
+                    } catch (IOException | RuntimeException ignored) {
+                        matches = false;
+                    }
+                }
+                if (matches) {
+                    compartment.set(index, ItemStack.EMPTY);
+                    changed = true;
+                }
+            }
+        }
+        if (changed) {
+            try {
+                inventory.setChanged();
+            } catch (RuntimeException failure) {
+                LOGGER.warn("Could not notify inventory after rolling back a minecart reference", failure);
+            }
+        }
+    }
+
+    private static boolean normalizeReference(Inventory inventory, int slot, ItemStack reference) {
+        UUID id;
+        try {
+            id = CartPayloads.referenceId(reference);
+        } catch (IOException | RuntimeException failure) {
+            return false;
+        }
+        int keptCompartment = -1;
+        int keptIndex = -1;
+        boolean changed = false;
+        for (var compartment : List.of(inventory.items, inventory.armor, inventory.offhand)) {
+            for (int index = 0; index < compartment.size(); index++) {
+                ItemStack candidate = compartment.get(index);
+                if (!(candidate == reference || candidate.getItem() instanceof MinecartContraptionItem
+                    && CartPayloads.hasReference(candidate) && matchesReference(candidate, id))) {
+                    continue;
+                }
+                int containerSlot = compartment == inventory.items ? index
+                    : compartment == inventory.armor ? inventory.items.size() + index
+                    : inventory.items.size() + inventory.armor.size() + index;
+                if (keptIndex < 0 || containerSlot == slot) {
+                    if (keptIndex >= 0) {
+                        compartmentAt(inventory, keptCompartment).set(keptIndex, ItemStack.EMPTY);
+                        changed = true;
+                    }
+                    keptCompartment = compartment == inventory.items ? 0 : compartment == inventory.armor ? 1 : 2;
+                    keptIndex = index;
+                    if (candidate.getCount() != 1) {
+                        candidate.setCount(1);
+                        changed = true;
+                    }
+                } else {
+                    compartment.set(index, ItemStack.EMPTY);
+                    changed = true;
+                }
+            }
+        }
+        if (keptIndex < 0) {
+            return false;
+        }
+        if (changed) {
+            try {
+                inventory.setChanged();
+            } catch (RuntimeException failure) {
+                LOGGER.warn("Could not notify inventory after removing duplicate minecart references", failure);
+            }
+        }
+        return countReferences(inventory, id) == 1;
+    }
+
+    private static List<ItemStack> compartmentAt(Inventory inventory, int compartment) {
+        return switch (compartment) {
+            case 0 -> inventory.items;
+            case 1 -> inventory.armor;
+            case 2 -> inventory.offhand;
+            default -> throw new IllegalArgumentException("Unknown inventory compartment");
+        };
+    }
+
+    private static int countReferences(Inventory inventory, UUID id) {
+        int count = 0;
+        for (var compartment : List.of(inventory.items, inventory.armor, inventory.offhand)) {
+            for (ItemStack candidate : compartment) {
+                if (candidate.getItem() instanceof MinecartContraptionItem && CartPayloads.hasReference(candidate)
+                    && matchesReference(candidate, id)) {
+                    count += candidate.getCount();
+                }
+            }
+        }
+        return count;
+    }
+
+    private static boolean matchesReference(ItemStack item, UUID id) {
+        try {
+            return id.equals(CartPayloads.referenceId(item));
+        } catch (IOException | RuntimeException failure) {
+            return false;
+        }
+    }
+
+    private static boolean restoreMountedPair(OrientedContraptionEntity assembly, AbstractMinecart cart, BlockPos position) {
+        if (assembly.isAlive() && cart.isAlive() && assembly.getVehicle() == null) {
+            try {
+                assembly.startRiding(cart);
+            } catch (RuntimeException failure) {
+                LOGGER.warn("Failed to restore minecart after interrupted pickup at {}", position, failure);
+            }
+        }
+        return assembly.isAlive() && cart.isAlive() && assembly.getVehicle() == cart && cart.getFirstPassenger() == assembly;
     }
 
     private static InteractionResult reject(Player player, String message, String source) {

@@ -1,6 +1,6 @@
 # Create:NBT No！DB Yes！项目交接
 
-**交接快照：2026-12-25。** 本次发布从 `main` / `origin/main` 的 `8f46404`（0.2.1）起步，三端版本现为 **0.2.3**，README 与 CHANGELOG 已更新。用户明确授权完成测试后提交并推送 GitHub；不创建 GitHub Release，也不在日常世界部署。
+**交接快照：2026-12-26。** 基于已推送的 0.2.3，本轮新增三端扳手拾取事务和实体清理保护，三端版本提升至 **0.2.4**。用户明确授权完成测试后提交并推送 GitHub；不创建 GitHub Release，也不在日常世界部署。
 
 ## 项目用途
 
@@ -34,7 +34,22 @@
 - **缓存与备份。** 缓存保存压缩字节，默认共享 10 MiB、按存档会话隔离，闲置 10 分钟后过期。编辑或恢复记录前先关服并备份整个世界。跨 Minecraft 大版本迁移前，在原环境中放出装配。UUID 本身只能定位文件，无法恢复缺失内容。
 - **拒绝有损的旧数据。** Fabric 旧记录若同时写有机械手主手和完整库存，两侧冲突时保留物品及原文件，结合可信备份核实。容量不兼容时恢复原配置或在旧配置下卸货。已经在途的多方块装配，可开回安全高度或换回可用朝向后重试。
 
-## 0.2.3 验证状态
+## 0.2.4 验证状态
+
+本轮修复三端扳手拾取的移除异常边界：Forge/NeoForge 先断开已交付载荷的装配，再用世界实体管理器的注册状态确认移除，并有限重试 Create 回调；Fabric 也有限重试，若装配两次仍未离场则中止 Create 后续移车、回滚刚交付的 UUID 引用并保留原 mounted pair。三端拆乘异常都精确撤销本次引用并保住原挂载组合；不能确认原实体离场时，不撤销唯一可恢复载荷。装配在序列化阶段已执行 actor-stop，正式移除不再重复调用。
+
+| 已完成的验证 | 结果与证据 |
+| --- | --- |
+| Forge 隔离服 | 111/111 GameTests 通过，含拆乘事件异常、实体离场异常、actor-stop 单次调用和引用堆叠归一化；见 [Forge 日志](build/verification/pickup-normalization-final-forge-online/forge-server.log)。 |
+| NeoForge 隔离服 | 125/125 GameTests 通过，含同组故障注入及引用堆叠归一化；见 [NeoForge 日志](build/verification/pickup-normalization-final-neoforge/neoforge-build.log)。 |
+| Fabric 隔离服 | 196 个具名 smoke 检查及 8 个诊断探针通过，以唯一 `CART_VAULT_SMOKE_PASS` 收尾；含重入 actor-stop 保护、连续两次实体移除失败、引用回滚、原 pair 保持挂接、伪装 UUID 普通物品保护、复制与堆叠引用归一化；见 [Fabric 日志](build/verification/pickup-normalization-final-fabric2/fabric-server.log)。 |
+| Python 工具 | `python -B -m unittest discover -s tools`，5/5 通过。 |
+| Fabric 跨 JVM 冷恢复 | 0.2.1 写入后由 0.2.4 在另一 JVM 恢复，嵌套载荷 UUID 与内容相符；PID 25648、6292。见 [写入日志](build/verification/v0.2.4/restart-record.log) 与 [恢复日志](build/verification/v0.2.4/restart-recover.log)。 |
+| 发布包 | 三个 production JAR 与本地 [SHA-256 清单](build/release/0.2.4/SHA256SUMS.txt)匹配；验证摘要见 [VERIFICATION.txt](build/release/0.2.4/VERIFICATION.txt)。 |
+
+Forge/NeoForge 每次验证执行 Gradle `build`，共享 `CartStore` 测试也通过。最终发布 JAR 直接用于上述隔离服回归。
+
+## 0.2.3 历史验证状态
 
 本版集中处理三端的冷读恢复、嵌套库存校验、轴承 child 递归拆车预检和危险实体移除。NeoForge 的第二轮审查还补上 `stall=false` breaker 等待清除以及 nested child 的 `disassemble`/`stopRiding`/`discard`/`kill` 根链保护；Forge 和 Fabric 同步采用根装配检查。水平轴承 child 罐补上半转后容量检查和 live fluid storage 路由。最初复现见 [0.2.2 深度审计](build/audit22/审计报告-0.2.2.md)。
 
@@ -78,8 +93,8 @@ python tools/verify.py fabric --fabric-server "Fabric测试服目录" --fabric-c
 
 本机已经配置好的便捷入口是 [check.py](build/v22-core/check.py)。它使用本机 Zulu、Gradle 和测试服路径，换机器先核对路径。`build/` 里的日志、探针和快照被 Git 忽略，换工作区或交接给别人时需随文档单独保留。0.2.3 修改前的未提交 0.2.2 源码在 [基线快照](build/fix23/base/)，适合区分两轮改动。不要用 Git 回退指令覆盖当前工作树。
 
-## 收尾状态
+## 0.2.4 收尾状态
 
-1. 最终三端回归（Forge 103、NeoForge 117、Fabric 188）、Python 工具测试（5/5）、Fabric 跨 JVM 冷恢复和 0.2.1 stale-hand/empty-inventory 旧档回放均通过；结论限于隔离用例，不外推到所有第三方模组或强制移除路径。
-2. 已按最终 production JAR 更新 `build/release/0.2.3/`、SHA-256 与验证摘要；只收录三端 production JAR，排除 smoke、gametest、unobfuscated 包并保留 [0.2.2 归档](build/release/0.2.2/)。
-3. 用户明确授权提交并推送 GitHub；不创建 GitHub Release，也不在日常世界部署。
+1. 0.2.4 最终三端回归（Forge 111、NeoForge 125、Fabric 196 + 8 probes）、Python 工具 5/5 和 Fabric 0.2.1→0.2.4 跨 JVM 冷恢复均通过。结论针对隔离测试场景，不覆盖持续抛错或取消的第三方回调，也不外推到所有外部模组行为。
+2. `build/release/0.2.4/` 仅含 Forge、NeoForge、Fabric production JAR，SHA-256 与验证摘要已更新；保留 [0.2.3 归档](build/release/0.2.3/) 和 [0.2.2 归档](build/release/0.2.2/)。
+3. 用户已授权提交并推送 GitHub；不创建 GitHub Release，不部署到日常世界。

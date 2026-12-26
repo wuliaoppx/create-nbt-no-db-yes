@@ -1,7 +1,9 @@
 package io.github.cartvault.fabric.mixin;
 
+import com.mojang.logging.LogUtils;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.sugar.Cancellable;
 import com.llamalad7.mixinextras.sugar.Local;
 import com.zurrtum.create.content.contraptions.OrientedContraptionEntity;
@@ -29,16 +31,84 @@ import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+import org.slf4j.Logger;
 
 @Mixin(value = MinecartContraptionItem.class, remap = false)
 abstract class MinecartContraptionItemMixin {
+    private static final Logger LOGGER = LogUtils.getLogger();
+
+    @WrapMethod(method = "wrenchCanBeUsedToPickUpMinecartContraptions")
+    private static InteractionResult cartVault$finishPickupReservation(Player player, InteractionHand hand, Entity entity,
+        Operation<InteractionResult> original) {
+        OrientedContraptionEntity assembly = CartPlacement.pickupAssemblyForTarget(entity);
+        boolean alreadyInProgress = assembly != null && CartPlacement.isPickupInProgress(assembly);
+        try {
+            InteractionResult result = original.call(player, hand, entity);
+            if (assembly != null && !alreadyInProgress && result == InteractionResult.SUCCESS
+                && !CartPlacement.normalizePickupReference(assembly)) {
+                LOGGER.error("Could not confirm one delivered minecart reference after pickup of {}", assembly.getUUID());
+            }
+            return result;
+        } catch (RuntimeException failure) {
+            if (assembly == null || !CartPlacement.pickupRemovalFailed(assembly)) {
+                throw failure;
+            }
+            CartPlacement.rollbackFailedPickupReference(assembly);
+            player.sendOverlayMessage(Component.translatableWithFallback("cart_vault.pickup_failed",
+                "Could not save the full minecart contraption. Check the server log.").withStyle(ChatFormatting.RED));
+            return InteractionResult.FAIL;
+        } finally {
+            if (assembly != null && !alreadyInProgress) {
+                CartPlacement.finishPickup(assembly);
+            }
+        }
+    }
+
+    @WrapOperation(method = "wrenchCanBeUsedToPickUpMinecartContraptions", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/world/entity/Entity;discard()V"))
+    private static void cartVault$retryPickupRemoval(Entity entity, Operation<Void> original) {
+        cartVault$discardWithRetry(entity, original);
+    }
+
+    @WrapOperation(method = "wrenchCanBeUsedToPickUpMinecartContraptions", at = @At(value = "INVOKE",
+        target = "Lcom/zurrtum/create/content/contraptions/OrientedContraptionEntity;discard()V"))
+    private static void cartVault$retryAssemblyRemoval(OrientedContraptionEntity entity, Operation<Void> original) {
+        cartVault$discardWithRetry(entity, original);
+    }
+
+    @Unique
+    private static void cartVault$discardWithRetry(Entity entity, Operation<Void> original) {
+        for (int attempt = 1; attempt <= 2 && entity.level().getEntity(entity.getId()) == entity; attempt++) {
+            CartPlacement.allowPickupRemoval(entity);
+            try {
+                original.call(entity);
+            } catch (RuntimeException failure) {
+                LOGGER.warn("Failed to remove picked-up minecart entity {} (attempt {})", entity.getUUID(), attempt, failure);
+            }
+        }
+        if (entity.level().getEntity(entity.getId()) == entity) {
+            CartPlacement.revokePickupRemoval(entity);
+            LOGGER.error("Pickup removal left entity {} registered after retries", entity.getUUID());
+            if (entity instanceof OrientedContraptionEntity assembly && CartPlacement.failPickupRemoval(assembly)) {
+                throw new IllegalStateException("Could not remove the picked-up minecart contraption");
+            }
+        }
+    }
+
     @Inject(method = "wrenchCanBeUsedToPickUpMinecartContraptions", cancellable = true,
         at = @At(value = "INVOKE", target =
             "Lcom/zurrtum/create/content/contraptions/Contraption;stop(Lnet/minecraft/world/level/Level;)V"))
     private static void cartVault$beforeStop(Player player, InteractionHand hand, Entity entity,
         CallbackInfoReturnable<InteractionResult> callback, @Local AbstractMinecart cart,
         @Local OrientedContraptionEntity assembly) {
+        if (!CartPlacement.beginPickup(assembly)) {
+            player.sendOverlayMessage(Component.translatableWithFallback("cart_vault.pickup_failed",
+                "Could not save the full minecart contraption. Check the server log.").withStyle(ChatFormatting.RED));
+            callback.setReturnValue(InteractionResult.FAIL);
+            return;
+        }
         if (!cartVault$canPickup(player, cart, assembly)) {
+            CartPlacement.finishPickup(assembly);
             callback.setReturnValue(InteractionResult.FAIL);
         }
     }
@@ -115,12 +185,22 @@ abstract class MinecartContraptionItemMixin {
         }
         int slot = inventory.getFreeSlot();
         if (slot >= 0) {
-            original.call(inventory, item.copy());
+            try {
+                original.call(inventory, item.copy());
+            } catch (RuntimeException failure) {
+                CartPlacement.rollbackPickupReference(inventory, item);
+                player.sendOverlayMessage(Component.translatableWithFallback("cart_vault.delivery_failed",
+                    "Could not deliver the minecart contraption to your inventory.").withStyle(ChatFormatting.RED));
+                callback.setReturnValue(InteractionResult.FAIL);
+                return;
+            }
             if (ItemStack.matches(item, inventory.getItem(slot))) {
+                CartPlacement.rememberPickupReference(assembly, inventory, slot, item);
                 CartVault.disconnectPickupInterfaces(assembly);
                 return;
             }
         }
+        CartPlacement.rollbackPickupReference(inventory, item);
         player.sendOverlayMessage(Component.translatableWithFallback("cart_vault.delivery_failed",
             "Could not deliver the minecart contraption to your inventory.").withStyle(ChatFormatting.RED));
         callback.setReturnValue(InteractionResult.FAIL);

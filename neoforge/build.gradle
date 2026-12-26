@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'io.github.cartvault'
-version = '0.2.3'
+version = '0.2.4'
 
 base {
     archivesName = 'create-nbt-no-db-yes-neoforge-1.21.1'
