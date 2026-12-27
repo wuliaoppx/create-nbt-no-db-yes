@@ -110,8 +110,8 @@
   <div class="page">
     <header>
       <span class="eyebrow">🧰 给第一次接触本模组的玩家</span>
-      <h1>把一辆复杂机器，<br>装进口袋是怎么做到的？</h1>
-      <p class="lead">一句话：物品里放一张“取件小票”，真正的大件装配安全地存在世界存档里。要放回去时，再拿小票把它取出来。</p>
+      <h1>一整车机器和货物，<br>怎么装进背包的一格？</h1>
+      <p class="lead">矿车物品就像一张取件票。机器和货物保存在这个世界的存档里，放车时，游戏按票上的编号把它们取回来。</p>
       <nav aria-label="页面目录">
         <a href="#idea">先懂比喻</a><a href="#pickup">收起来</a><a href="#place">放出来</a>
         <a href="#protect">修过哪些问题</a><a href="#limits">安全提醒</a>
@@ -121,60 +121,60 @@
     <main>
       <section id="idea">
         <h2>先用“寄存柜”来理解</h2>
-        <p>矿车装配不只是矿车：它还带着一整套移动机器、方块和机器里的东西。把这么多数据全塞进每一件矿车物品，会让背包、箱子和掉落物都背着一大包数据。</p>
+        <p>假设矿车上装着一台钻头和一个满载的木桶。以前，你把矿车收进背包，矿车物品里就得记下钻头和木桶装在哪里、木桶里每一格放了什么。装上这个模组后，这些细节由世界存档保管。</p>
         <div class="analogy">
-          <article><span class="icon" aria-hidden="true">🎟️</span><h3>物品 = 取件票</h3><p class="muted">票上只有一个很短的编号，称为 UUID。复制票就像复制同一张取件票，不会自动复制柜子里的内容。</p></article>
+          <article><span class="icon" aria-hidden="true">🎟️</span><h3>物品 = 取件票</h3><p class="muted">矿车物品保留自定义名称，用一个叫 UUID 的编号找到这次收车的记录。物品副本指向同一份记录。</p></article>
           <article><span class="icon" aria-hidden="true">🗄️</span><h3>世界存档 = 寄存柜</h3><p class="muted">完整装配按编号放进世界的 <code>data/cart_vault/</code> 目录，记录经过压缩并使用 NBT 保存。</p></article>
           <article><span class="icon" aria-hidden="true">🚋</span><h3>放出来 = 凭票取件</h3><p class="muted">模组读编号、检查记录，再让 Create 在世界里重新生成矿车和装配。</p></article>
         </div>
-        <div class="callout"><strong>重要区别：</strong>编号不是装配本身。把这张票带去另一个世界或服务器，那里没有对应寄存记录，就像拿着 A 店的取件票去 B 店。</div>
+        <div class="callout"><strong>只复制背包，可能放不出这辆车。</strong> 主世界、下界和末地共用这份记录。换到另一个存档时，如果只带走矿车物品，游戏就找不到对应的机器和货物。</div>
       </section>
 
       <section id="pickup">
         <h2>一、扳手收车时发生什么？</h2>
-        <p class="muted">可以把它想成“先核对货物、先存好，再把空车收走”。关键是不能先把唯一的装配弄没。</p>
+        <p class="muted">模组先保存整车，确认背包收到物品后，才移除轨道上的原车。背包已满或存档写入失败时，原车留在原地。</p>
         <div class="flow" aria-label="拾取流程图">
           <div class="flow-card"><span class="flow-icon">🛠️</span><strong>扳手开始拾取</strong><span>服务器先判断能不能安全操作</span></div>
-          <div class="flow-card"><span class="flow-icon">🔍</span><strong>检查装配和落点</strong><span>检查库存、轴承子装配、尺寸与数据</span></div>
+          <div class="flow-card"><span class="flow-icon">🔍</span><strong>核对整车</strong><span>检查背包空位、底车、轴承和货物</span></div>
           <div class="flow-card"><span class="flow-icon">📦</span><strong>写入世界记录</strong><span>完整数据压缩保存，分配 UUID</span></div>
-          <div class="flow-card"><span class="flow-icon">🎟️</span><strong>给玩家 UUID 物品</strong><span>确认背包里有且只有一份本次引用</span></div>
+          <div class="flow-card"><span class="flow-icon">🎟️</span><strong>交给玩家</strong><span>确认背包收到带编号的矿车物品</span></div>
           <div class="flow-card"><span class="flow-icon">🚋</span><strong>清理原车实体</strong><span>成功保存后才尝试移除原矿车和装配</span></div>
         </div>
         <div class="steps">
-          <article class="step"><span class="number">1</span><div><h3>先留出一个空格</h3><p>如果背包没有空位，拾取会拒绝；不会为了塞入物品就把装配扔在地上。</p></div></article>
-          <article class="step"><span class="number">2</span><div><h3>先确认底车自己的箱子</h3><p>箱式矿车底车的箱子要先清空。装配上固定的木桶、箱子等则跟随装配数据保存。</p></div></article>
-          <article class="step"><span class="number">3</span><div><h3>数据有问题就先停下</h3><p>未知物品、槽位不对、记录损坏或容量不兼容时，模组尽量拒绝“凑合恢复”，以免静悄悄掉内容。</p></div></article>
-          <article class="step"><span class="number">4</span><div><h3>记录文件和物品分别保存</h3><p>模组先把记录写成临时文件并原子替换目标文件，再交付编号物品；两份东西仍不是一个跨文件事务。</p></div></article>
+          <article class="step"><span class="number">1</span><div><h3>背包留一格</h3><p>满包时不能收车，矿车物品也不会被扔到地上。</p></div></article>
+          <article class="step"><span class="number">2</span><div><h3>分清两个箱子</h3><p>箱式矿车自己的箱子要先打开并清空。装在机器上的箱子和木桶可以带货收起。</p></div></article>
+          <article class="step"><span class="number">3</span><div><h3>看看轴承</h3><p>轴承上还带着另一组独立转动的机器时，先拆下这组机器。空轴承可以留着。</p></div></article>
+          <article class="step"><span class="number">4</span><div><h3>核对木桶里的货</h3><p>模组用准备写入的数据试着还原装配。比如，原来有一格钻石，读回来的时候却少了，这次收车就会停下。</p></div></article>
         </div>
       </section>
 
       <section id="place">
         <h2>二、把物品放回轨道时发生什么？</h2>
-        <p class="muted">放置也不是“读到编号就马上扣物品”。它先搭一个临时的矿车和装配，核对没问题后才正式扣件。</p>
+        <p class="muted">手持物品对铁轨使用，或用固定发射器把车放上铁轨。等机器挂好、位置也合适，游戏才消耗这件物品。</p>
         <div class="steps">
-          <article class="step"><span class="number">1</span><div><h3>按编号找记录</h3><p>在当前世界的寄存目录读取对应 NBT；找不到时保留物品，提示检查世界备份。</p></div></article>
-          <article class="step"><span class="number">2</span><div><h3>仔细检查记录</h3><p>检查方块、移动行为、嵌套物品、挂载库存、流体、多方块结构和数据大小边界。</p></div></article>
-          <article class="step"><span class="number">3</span><div><h3>临时生成并挂接</h3><p>尝试创建底车和装配，确认它们都进了世界且互相挂接。此时物品还没最终扣掉。</p></div></article>
-          <article class="step"><span class="number">4</span><div><h3>复核位置和来源</h3><p>再次检查拆车是否安全、来源物品是否还在原处、挂载关系是否完整。</p></div></article>
-          <article class="step"><span class="number">5</span><div><h3>成功才扣物品</h3><p>成功时消耗一张票；中途失败时尽量移除临时实体并保留票，不把机器拆成方块。</p></div></article>
+          <article class="step"><span class="number">1</span><div><h3>按编号找记录</h3><p>读取当前世界里对应的文件。找不到时保留物品，请检查世界备份。</p></div></article>
+          <article class="step"><span class="number">2</span><div><h3>看看机器和货物还原得全不全</h3><p>假设木桶里有另一款模组的矿石，后来你把那个模组卸载了。游戏认不出矿石时，会保留手里的矿车，等你装回对应模组再试。</p></div></article>
+          <article class="step"><span class="number">3</span><div><h3>把机器装回矿车</h3><p>游戏先在铁轨上生成矿车，再把整套机器挂上去。到这一步，背包里的物品还没扣掉。</p></div></article>
+          <article class="step"><span class="number">4</span><div><h3>检查位置和手里的物品</h3><p>如果机器太高，拆车时有方块会超出建造高度，或者放车过程中手里的物品被换走，游戏就取消这次放置。</p></div></article>
+          <article class="step"><span class="number">5</span><div><h3>成功才扣物品</h3><p>成功时消耗一张票。中途失败时尝试移除临时生成的车和装配，保留手里的票。</p></div></article>
           <article class="step"><span class="number">↻</span><div><h3>放好后记录仍保留</h3><p>为了支持物品副本和世界回档，放出来不会自动删除 UUID 记录，所以旧记录可能逐渐累积。</p></div></article>
         </div>
       </section>
 
       <section id="protect">
-        <h2>到 0.2.6 修复过哪些已知问题？</h2>
-        <p class="muted">这里说的“漏洞”是已复现的物品丢失、状态丢失或实体生命周期问题，不是网络安全漏洞。下面按玩家能感受到的现象归类。</p>
+        <h2>哪些情况容易丢货？</h2>
+        <p class="muted">用扳手把整辆车收进背包叫收车。在矿车装配站把机器还原成方块叫拆车。两种操作需要检查的条件不一样。</p>
         <div class="fixes">
-          <article class="fix"><h3>📉 拆车时装配可能落到危险位置</h3><p>现在会预检实际高度、朝向、父装配和轴承子装配；危险时拒绝拾取或拆卸。危险高度下移除底车也会尽量保住挂载组合。</p><span class="tag">边界与拆车安全</span></article>
-          <article class="fix"><h3>🧰 车载库存或液体可能对不上</h3><p>检查物品仓容量、储罐实时液量和多方块控制器换位；水平旋转的稳定轴承子装配也参与检查。拒绝可能静默丢东西的恢复。</p><span class="tag">库存与多方块安全</span></article>
-          <article class="fix"><h3>🖐️ 运行中的机械手保存后可能少物品</h3><p>世界存档时把运行中机械手模拟玩家的主手和完整背包写回装配数据，并严格核对槽位、重复项和溢出物品。</p><span class="tag">0.2.6 · 运行库存</span></article>
-          <article class="fix"><h3>💥 箱式底车被移除时货物可能掉失</h3><p>危险落点下，底车在 discard、kill 或致命伤害等路径受到保护；有危险装配的 Create 双车联结也会阻止不安全断开。</p><span class="tag">0.2.6 · 底车与联结</span></article>
-          <article class="fix"><h3>🔁 回调重入可能重复停机或搅乱拾取</h3><p>拾取和拆卸加入互斥保护，避免同一个实体递归进入第二次流程；引用会按 UUID 归一成一份，移除失败按实体注册状态有限重试。</p><span class="tag">0.2.4–0.2.6 · 生命周期</span></article>
-          <article class="fix"><h3>🧲 轴承子装配第一次没挂上就漏检查</h3><p>即使子装配刚生成、首次挂接被拒，只要它仍活着且与父轴承 UUID 对应，就会参与拾取和拆车安全判断。</p><span class="tag">0.2.6 · 轴承子装配</span></article>
-          <article class="fix"><h3>📦 损坏或不兼容记录可能恢复一半</h3><p>加强 NBT、挂载数据、嵌套物品和移动行为校验。无法确认能完整恢复时保留原记录和物品，提示先检查依赖与备份。</p><span class="tag">严格校验</span></article>
-          <article class="fix"><h3>⏱️ 熔炉矿车或移动行为冷读状态异常</h3><p>保存熔炉矿车剩余燃烧时间；装配再次放置时修复部分依赖旧坐标的等待状态，并重新连接便携式流体接口。</p><span class="tag">状态恢复</span></article>
+          <article class="fix"><h3>📉 铁轨能放下，车顶的木桶却越界</h3><p>游戏会拦住这次拆车。可以把车开低一些再拆。单辆矿车满足收车条件时，也能用扳手把它收走。</p><span class="tag">0.2.3 · 拆车高度</span></article>
+          <article class="fix"><h3>🧰 储罐抽空了，转个弯拆车又有液体</h3><p>拆车时按罐里实际剩下的液量还原。储罐装在轴承上、转过半圈再拆，也会检查新位置和容量。</p><span class="tag">0.2.2–0.2.3 · 储罐转向</span></article>
+          <article class="fix"><h3>🖐️ 重进世界，机械手里的东西少了</h3><p>机械手除了手里拿的东西，还有自己的背包。保存世界时，模组会把它手里和背包各格里的物品一起记下来。</p><span class="tag">0.2.6 · 机械手库存</span></article>
+          <article class="fix"><h3>💥 箱式矿车被破坏时货物掉出</h3><p>装配无法安全拆开时，会阻止底车提前掉出箱内货物。两辆矿车共用一套装配时，从哪端断开都要先检查。</p><span class="tag">0.2.6 · 底车与联结</span></article>
+          <article class="fix"><h3>🔁 收一次车，背包里多出两件</h3><p>同一辆车不能同时收两次。其他模组在收车过程中重复发放同一编号的物品时，当前玩家背包里只保留这次应得的一件。</p><span class="tag">0.2.4–0.2.6 · 重复收车</span></article>
+          <article class="fix"><h3>🧲 轴承上的机器没挂好，主车先被收走</h3><p>游戏会按轴承记下的编号，在附近寻找那组机器。即使第一次没挂好，只要它还在，就会拦住单独收走主车的操作。</p><span class="tag">0.2.6 · 轴承子装配</span></article>
+          <article class="fix"><h3>📦 收车后，旧接口还能取出同一批货</h3><p>在 Fabric 上，收车后会断开车与固定接口的连接。木桶已经跟车收起来了，原地的接口就不能再从这个木桶取货。</p><span class="tag">0.2.3 · 移动式存储接口</span></article>
+          <article class="fix"><h3>⏱️ 放下熔炉矿车又多取一份煤</h3><p>收车时会记下还剩多久烧完这份燃料。早期记录没有保存这个时间，升级也无法补回。</p><span class="tag">0.2.2 · 熔炉矿车</span></article>
         </div>
-        <p class="tiny muted" style="margin-top:16px">更完整的版本变更和兼容说明见 <a href="CHANGELOG.md">更新日志</a>。</p>
+        <p class="tiny muted" style="margin-top:16px"><a href="https://github.com/wuliaoppx/create-nbt-no-db-yes/blob/main/README.md#已修复的问题">按问题查完整修复清单</a> · <a href="https://github.com/wuliaoppx/create-nbt-no-db-yes/blob/main/CHANGELOG.md">按版本查更新日志</a></p>
       </section>
 
       <section aria-labelledby="terms-title">
@@ -190,13 +190,13 @@
       <section id="limits" class="last-word">
         <h2>最后记住这几件事</h2>
         <ul>
-          <li>升级前关服并备份整个世界；务必保留 <code>data/cart_vault/</code>。</li>
+          <li>升级前关服并备份整个世界，务必保留 <code>data/cart_vault/</code>。</li>
           <li>UUID 物品离开自己的世界存档后，目标世界没有对应记录就无法凭空找回装配。</li>
-          <li>放出后记录仍保留，所以备份回档和复制物品都可能留下仍被引用的旧文件；不要只看文件时间就删除。</li>
-          <li>第三方模组可以移动物品或反复阻止实体移除；模组不能全局追踪所有其他玩家、容器和世界状态。极端回调故障下可能留下空底车，但已保存载荷的 UUID 引用会保留。</li>
-          <li>拾取检查与放置恢复由服务端同步执行；超大型装配仍可能让服务器短暂卡顿，也受 Create 的实体同步限制。</li>
+          <li>放车后记录仍会保留。旧物品副本和回档后的背包可能还要用到它，别只看文件日期就删除。</li>
+          <li>其他模组如果把矿车物品移到别的玩家或容器中，本模组无法从你的背包确认它的去向。若其他模组连续阻止原车被移除，铁轨上可能留下空车。</li>
+          <li>收放超大型装配时，服务器仍可能短暂卡顿。放回铁轨后，整车依然受 Create 的同步限制。</li>
         </ul>
-        <p>玩家使用说明、测试方式和排错步骤见 <a href="README.md">README</a>；源码级交接见 <a href="HANDOFF.md">HANDOFF</a>。</p>
+        <p>放不出车时，先保留手里的物品，参照<a href="https://github.com/wuliaoppx/create-nbt-no-db-yes/blob/main/README.md#无法放置时">排查步骤</a>检查依赖、容量和世界备份。</p>
       </section>
     </main>
     <footer>Create:NBT No！DB Yes！· 面向玩家的原理说明 · 适用于仓库当前 0.2.6 版本</footer>

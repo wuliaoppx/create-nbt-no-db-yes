@@ -8,8 +8,8 @@ Create Fly 原有的拾取权限、禁止拾取配置和物品包大小检查仍
 
 ## 构建
 
-使用 Java 25，从 `fabric` 目录执行 `./gradlew build`（Windows 使用 `./gradlew.bat build`）。构建使用 Mojang 官方服务端包及相同发行版的 Create Fly。安装文件位于 `build/libs/create-nbt-no-db-yes-fabric-26.1.2-0.2.1.jar`。
+使用 Java 25，从 `fabric` 目录执行 `./gradlew build`（Windows 使用 `./gradlew.bat build`）。构建使用 Mojang 官方服务端包及相同发行版的 Create Fly。当前正式包为 `build/libs/create-nbt-no-db-yes-fabric-26.1.2-0.2.6.jar`，也可以从 [GitHub Releases](https://github.com/wuliaoppx/create-nbt-no-db-yes/releases/tag/v0.2.6) 下载。
 
 ## 专用服务端验证
 
-按[仓库验证说明](../README.md#隔离回归)运行 `python tools/verify.py fabric` 并提供两个路径。脚本构建安装包和独立验证模块，在一次性新世界验证满包、写盘失败、首次缓存命中、挂载物品和流体、损坏文件及生成拒绝。仅在正常退出、恰好一个 `CART_VAULT_SMOKE_PASS` 且没有 `CART_VAULT_SMOKE_FAILED` 时通过。验证模块会修改世界并停止服务端，禁止放进日常游戏的 `mods`。
+仅供开发者使用。按[隔离服准备说明](../HANDOFF.md#开发和验证)，从仓库根目录运行 `python tools/verify.py fabric` 并提供测试服和 Create Fly 专用服 JAR 的路径。脚本在临时世界运行，逐项核对测试结果和退出状态。带 `smoke` 的独立验证包会修改测试世界并停止服务端，请勿放进日常游戏的 `mods`。
