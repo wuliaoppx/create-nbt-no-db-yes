@@ -457,6 +457,11 @@ public final class SmokeChecks {
         check(root.tickCount > 0 && root.getPassengers().isEmpty() && children.size() == 1
             && children.getFirst().getVehicle() == null, "stabilized child missed its first mount");
         var child = children.getFirst();
+        var start = child.position();
+        child.setPos(start.add(0, 12, 0));
+        check(!root.getBoundingBox().inflate(1).intersects(child.getBoundingBox())
+            && level.getEntity(child.getUUID()) == child, "expected a loaded child outside the initial mount range");
+        check(!LandingChecks.safe(root), "distant unattached bearing child was ignored during disassembly");
         var before = snapshot();
         check(MinecartContraptionItem.wrenchCanBeUsedToPickUpMinecartContraptions(player, MAIN_HAND, root)
             == InteractionResult.FAIL, "must not orphan the unmounted child after initialization");
@@ -464,6 +469,7 @@ public final class SmokeChecks {
         check(before.equals(snapshot()) && player.getInventory().countItem(AllItems.MINECART_CONTRAPTION) == 0
             && child.isAlive() && child.getVehicle() == null, "failed bearing pickup changed entities or delivered a copy");
         checkBarrel(child.getContraption().getStorage().getAllItemStorages().get(BlockPos.ZERO));
+        child.setPos(start);
         check(child.startRiding(root), "live child can reattach after mount rejection");
         finishBearing(parent, child);
         ok("bearing-child-mount-refused");

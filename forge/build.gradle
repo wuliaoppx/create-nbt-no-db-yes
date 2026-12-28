@@ -5,7 +5,7 @@ plugins {
 }
 
 group = 'io.github.cartvault'
-version = '0.2.6'
+version = '0.3.0'
 base.archivesName = 'create-nbt-no-db-yes-forge-1.20.1'
 
 def modId = 'cart_vault'
@@ -14,7 +14,7 @@ def mixinRefmap = 'cart_vault.forge.refmap.json'
 def verifyCartVault = providers.gradleProperty('verifyCartVault').isPresent()
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
-sourceSets.main.java.srcDir('../common/src/main/java')
+sourceSets.main.java.srcDirs('../common/src/main/java', '../common/src/create/java')
 apply from: '../common/verification.gradle'
 apply from: '../common/create-libraries.gradle'
 if (verifyCartVault) {
@@ -71,7 +71,7 @@ tasks.withType(JavaCompile).configureEach {
 tasks.named('jar', Jar) {
     archiveClassifier = 'unobfuscated'
     manifest.attributes('MixinConfigs': mixinConfig)
-    exclude 'io/github/cartvault/forge/CartVaultGameTest*.class', 'data/cart_vault/structures/game_test.nbt'
+    exclude 'io/github/cartvault/create/CartVaultGameTest*.class', 'data/cart_vault/structures/game_test.nbt'
     from('../LICENSE') { into 'META-INF' }
 }
 
@@ -90,7 +90,7 @@ if (verifyCartVault) {
     def gameTestJar = tasks.register('gameTestJar', Jar) {
         archiveClassifier = 'gametest-unobfuscated'
         from sourceSets.main.output
-        include 'io/github/cartvault/forge/CartVaultGameTest*.class', 'data/cart_vault/structures/game_test.nbt'
+        include 'io/github/cartvault/create/CartVaultGameTest*.class', 'data/cart_vault/structures/game_test.nbt'
     }
     renamer.classes(gameTestJar) {
         archiveClassifier = 'gametest'

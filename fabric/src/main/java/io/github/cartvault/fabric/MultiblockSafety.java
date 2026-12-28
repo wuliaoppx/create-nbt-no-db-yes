@@ -6,7 +6,7 @@ import com.zurrtum.create.content.contraptions.StructureTransform;
 import com.zurrtum.create.content.fluids.tank.FluidTankBlockEntity;
 import com.zurrtum.create.content.fluids.tank.storage.FluidTankMountedStorage;
 import com.zurrtum.create.infrastructure.config.AllConfigs;
-import io.github.cartvault.fabric.mixin.MultiblockAccessor;
+import io.github.cartvault.fabric.mixin.ContraptionAccessor;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction.Axis;
 import net.minecraft.world.level.block.Rotation;
@@ -23,7 +23,7 @@ final class MultiblockSafety {
         var blocks = contraption.getBlocks();
         var items = contraption.getStorage().getAllItemStorages();
         var fluids = contraption.getStorage().getFluids().storages;
-        var groups = ((MultiblockAccessor) contraption).cartVault$getCapturedMultiblocks();
+        var groups = ((ContraptionAccessor) contraption).cartVault$getCapturedMultiblocks();
         for (var group : groups.asMap().entrySet()) {
             BlockPos key = group.getKey();
             var original = blocks.get(key);

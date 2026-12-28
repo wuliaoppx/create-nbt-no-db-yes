@@ -1,7 +1,7 @@
 {
   "required": true,
   "minVersion": "0.8",
-  "package": "io.github.cartvault.neoforge.mixin",
+  "package": "io.github.cartvault.create.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
     "MinecartContraptionItemMixin",
@@ -14,7 +14,7 @@
     "ContraptionActorStopAccessor",
     "CartAssemblerMixin",
     "MountedPassengerMixin",
-    "MultiblockAccessor",
+    "ContraptionAccessor",
     "MechanicalCrafterRecipeMixin",
     "FurnaceFuelAccessor",
     "RunningDeployerInventoryMixin",

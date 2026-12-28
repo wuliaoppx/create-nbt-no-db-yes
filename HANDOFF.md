@@ -1,6 +1,6 @@
 # Create:NBT No！DB Yes！项目交接
 
-**交接快照：2026-12-26。** 基于已推送的 0.2.5，本轮新增机械手世界存档、危险联结与实体移除保护，三端版本提升至 **0.2.6**。用户明确授权完成测试后提交并推送 GitHub；不创建 GitHub Release，也不在日常世界部署。
+**交接快照：2026-12-28。** 0.3.0 开发版基于 0.2.6，未改变世界记录格式。
 
 ## 项目用途
 
@@ -21,9 +21,9 @@
 | 职责 | 入口 |
 | --- | --- |
 | 记录写入、按 UUID 读取、服务端会话关闭 | 三端共用 [CartStore.java](common/src/main/java/io/github/cartvault/storage/CartStore.java)。缓存和 NBT 边界辅助类同目录。 |
-| 扳手回收、手持及固定发射器放置 | Forge [CartTransfer.java](forge/src/main/java/io/github/cartvault/forge/CartTransfer.java)，NeoForge [CartTransfer.java](neoforge/src/main/java/io/github/cartvault/neoforge/CartTransfer.java)，Fabric [CartVault.java](fabric/src/main/java/io/github/cartvault/fabric/CartVault.java) 和 [CartPlacement.java](fabric/src/main/java/io/github/cartvault/fabric/CartPlacement.java)。对应平台的 `mixin/` 接入 Create 或 Create Fly。 |
-| 装配解码与数据校验 | Forge、NeoForge 分别从 [Forge CartPayloads.java](forge/src/main/java/io/github/cartvault/forge/CartPayloads.java) 和 [NeoForge CartPayloads.java](neoforge/src/main/java/io/github/cartvault/neoforge/CartPayloads.java) 进入 `ContraptionChecks` 和 `MountedChecks`。Fabric 从 [CartPayload.java](fabric/src/main/java/io/github/cartvault/fabric/CartPayload.java) 进入 `StructureChecks`。 |
-| 拆车前预检 | 三端使用 `LandingChecks` 预估世界坐标和实际朝向，用 `MultiblockSafety` 检查变换后的控制器落点及实时库存、液量。可从 [NeoForge LandingChecks.java](neoforge/src/main/java/io/github/cartvault/neoforge/LandingChecks.java) 读起。 |
+| 扳手回收、手持及固定发射器放置 | Forge 与 NeoForge 共用 [CartTransfer.java](common/src/create/java/io/github/cartvault/create/CartTransfer.java)，Fabric [CartVault.java](fabric/src/main/java/io/github/cartvault/fabric/CartVault.java) 和 [CartPlacement.java](fabric/src/main/java/io/github/cartvault/fabric/CartPlacement.java)。对应平台的 `mixin/` 接入 Create 或 Create Fly。 |
+| 装配解码与数据校验 | Forge 与 NeoForge 从 [CartPayloads.java](common/src/create/java/io/github/cartvault/create/CartPayloads.java) 进入 `ContraptionChecks` 和 `MountedChecks`。Fabric 从 [CartPayload.java](fabric/src/main/java/io/github/cartvault/fabric/CartPayload.java) 进入 `StructureChecks`。 |
+| 拆车前预检 | 三端使用 `LandingChecks` 预估世界坐标和实际朝向，用 `MultiblockSafety` 检查变换后的控制器落点及实时库存、液量。可从 [共享 LandingChecks.java](common/src/create/java/io/github/cartvault/create/LandingChecks.java) 读起。 |
 | 测试和只读排查 | [verify.py](tools/verify.py) 调度三端隔离服，两个 Forge 系的场景位于各自 `src/gameTest/`，Fabric 探针位于 `fabric/verification/`。共享存储测试入口是 [CartStoreTest.java](common/src/test/java/io/github/cartvault/storage/CartStoreTest.java)。[inspect_vault.py](tools/inspect_vault.py) 检查文件与 GZIP 外层。 |
 
 ## 接手时要守住的数据边界
@@ -34,7 +34,14 @@
 - **缓存与备份。** 缓存保存压缩字节，默认共享 10 MiB、按存档会话隔离，闲置 10 分钟后过期。编辑或恢复记录前先关服并备份整个世界。跨 Minecraft 大版本迁移前，在原环境中放出装配。UUID 本身只能定位文件，无法恢复缺失内容。
 - **拒绝有损的旧数据。** Fabric 旧记录若同时写有机械手主手和完整库存，两侧冲突时保留物品及原文件，结合可信备份核实。容量不兼容时恢复原配置或在旧配置下卸货。已经在途的多方块装配，可开回安全高度或换回可用朝向后重试。
 
-## 0.2.6 验证状态
+## 0.3.0 验证状态
+
+- 三端修复轴承首次挂接失败、子装配移远 12 格后漏检。只查询当前世界已加载实体，不加载额外区块。
+- 存储测试新增分批刷新、整块 64 KiB 写入和大记录预热、部分读取与解码失败检查。Fabric 临时移走文件的热读场景先失败，改用原写入句柄读取不完整缓冲后通过。
+- `build/verification/r030-final-{forge,neoforge,fabric}/`：Forge 123/123、NeoForge 139/139、Fabric 221 项具名检查通过。Python 工具 5/5。
+- `build/verification/v0.3.0/`：Fabric 0.2.1 写入（PID 23008），0.3.0 恢复（PID 26208），双层 UUID、11 个绿宝石和 17 个命名钻石一致。
+
+## 0.2.6 历史验证状态
 
 本轮在实体持久化保存时将运行中机械手模拟玩家的完整库存写入 contraption 块数据。若当前玩家实例尚未初始化，则先隔离现存块数据，避免随后的懒加载删除被序列化的 Inventory。危险高度的箱式底车在三类移除路径保留自身库存；双车 Create 联结在任一侧装配无法安全落地时保留连接；拾取、拆卸重入和首次被取消挂接的活轴承 child 都经过专项检查。
 

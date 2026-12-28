@@ -4,7 +4,6 @@ import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.EOFException;
-import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -80,15 +79,19 @@ public final class CartStore {
 
         // A failed publication must not return a UUID or evict committed cache entries.
         Path temporaryFile = Files.createTempFile(directory, id.toString(), ".tmp");
-        try (var capture = cache.new Capture(this)) {
+        CartCache.Payload reserved = null;
+        try {
             RecordOutput stream;
             long length;
-            try (FileChannel channel = FileChannel.open(temporaryFile, StandardOpenOption.WRITE)) {
-                stream = new RecordOutput(channel, capture);
+            try (FileChannel channel = FileChannel.open(temporaryFile, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+                stream = new RecordOutput(channel);
                 writer.write(stream);
                 stream.flush();
                 length = channel.position();
                 channel.force(true);
+                if (!stream.hasCompleteBuffer(length)) {
+                    reserved = reserveWrittenRecord(channel, length);
+                }
             }
             Files.move(temporaryFile, entry, StandardCopyOption.ATOMIC_MOVE);
             if (syncDirectories) {
@@ -96,11 +99,9 @@ public final class CartStore {
                 // complete, unreferenced file in place, but do not deliver its UUID.
                 syncDirectory(directory);
             }
-            if (capture.length() == length) {
-                capture.publish(id, length);
-            } else if (cache.mightFit(length) && stream.hasCompleteBuffer(length)) {
-                // Under pressure a small write can still enter the LRU after the move,
-                // without opening the file again. Larger writes warm on a later read.
+            if (reserved != null) {
+                cache.publish(this, id, reserved);
+            } else if (stream.hasCompleteBuffer(length)) {
                 stream.admit(cache, this, id);
             }
             return id;
@@ -111,6 +112,10 @@ public final class CartStore {
                 failure.addSuppressed(cleanupFailure);
             }
             throw failure;
+        } finally {
+            if (reserved != null) {
+                cache.release(reserved);
+            }
         }
     }
 
@@ -121,24 +126,10 @@ public final class CartStore {
     }
 
     private static final class RecordOutput extends BufferedOutputStream {
-        private final CartCache.Capture capture;
         private int lastBatch;
 
-        RecordOutput(FileChannel channel, CartCache.Capture capture) {
+        RecordOutput(FileChannel channel) {
             super(Channels.newOutputStream(channel), IO_BUFFER);
-            this.capture = capture;
-        }
-
-        @Override
-        public void write(int value) throws IOException {
-            super.write(value);
-            capture.append(value);
-        }
-
-        @Override
-        public void write(byte[] bytes, int offset, int length) throws IOException {
-            super.write(bytes, offset, length);
-            capture.append(bytes, offset, length);
         }
 
         @Override
@@ -179,58 +170,57 @@ public final class CartStore {
 
         try (FileChannel file = FileChannel.open(entryPath(id), StandardOpenOption.READ)) {
             long length = file.size();
-            InputStream source = Channels.newInputStream(file);
-            // Reuse the space normally taken by the I/O buffer. Do not allocate
-            // a second record-sized array or evict anything before validation.
             if (length <= IO_BUFFER && cache.mightFit(length)) {
                 byte[] bytes = new byte[(int) length];
-                if (source.readNBytes(bytes, 0, bytes.length) != length || file.size() != length) {
-                    throw new EOFException("Minecart record changed while reading " + id);
-                }
+                readRecord(file, bytes);
                 var input = new ByteArrayInputStream(bytes);
                 T result = reader.read(input);
-                if (input.available() == 0) cache.admit(this, id, bytes, bytes.length);
+                if (input.available() == 0) {
+                    cache.admit(this, id, bytes);
+                }
                 return result;
             }
-            InputStream stream = new BufferedInputStream(source, (int) Math.min(IO_BUFFER, Math.max(1, length)));
-            if (!cache.hasSpareSpace(length)) {
-                return reader.read(stream);
+            CartCache.Payload reserved = cache.reserve(this, length);
+            if (reserved == null) {
+                try (var stream = new BufferedInputStream(Channels.newInputStream(file),
+                        (int) Math.min(IO_BUFFER, Math.max(1, length)))) {
+                    return reader.read(stream);
+                }
             }
-
-            try (var capture = cache.new Capture(this)) {
-                T result = reader.read(new FilterInputStream(stream) {
-                    @Override
-                    public boolean markSupported() {
-                        return false;
+            try {
+                readRecord(file, reserved.bytes);
+                try (InputStream stream = reserved.open()) {
+                    T result = reader.read(stream);
+                    if (stream.available() == 0) {
+                        cache.publish(this, id, reserved);
                     }
-
-                    @Override
-                    public void reset() throws IOException {
-                        // Re-reading bytes would make the capture differ from the file.
-                        throw new IOException("mark/reset not supported");
-                    }
-
-                    @Override
-                    public int read() throws IOException {
-                        int value = in.read();
-                        if (value != -1) {
-                            capture.append(value);
-                        }
-                        return value;
-                    }
-
-                    @Override
-                    public int read(byte[] bytes, int offset, int length) throws IOException {
-                        int read = in.read(bytes, offset, length);
-                        if (read > 0) {
-                            capture.append(bytes, offset, read);
-                        }
-                        return read;
-                    }
-                });
-                capture.publish(id, length);
-                return result;
+                    return result;
+                }
+            } finally {
+                cache.release(reserved);
             }
+        }
+    }
+
+    private CartCache.Payload reserveWrittenRecord(FileChannel channel, long length) {
+        CartCache.Payload reserved = cache.reserve(this, length);
+        if (reserved == null) {
+            return null;
+        }
+        try {
+            channel.position(0);
+            readRecord(channel, reserved.bytes);
+            return reserved;
+        } catch (IOException | RuntimeException failure) {
+            cache.release(reserved);
+            return null;
+        }
+    }
+
+    private static void readRecord(FileChannel file, byte[] bytes) throws IOException {
+        InputStream source = Channels.newInputStream(file);
+        if (source.readNBytes(bytes, 0, bytes.length) != bytes.length || file.size() != bytes.length) {
+            throw new EOFException("Minecart record changed while reading");
         }
     }
 

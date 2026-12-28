@@ -31,6 +31,8 @@ public final class CartStoreTest {
             duplicateAdmission(sandbox.resolve("duplicate"));
             stringLimits();
             concurrentClose(sandbox.resolve("concurrent"));
+            largeRecordAdmission(sandbox.resolve("large"));
+            bufferedWrites(sandbox.resolve("buffered"));
             System.out.println("Passed: persistence, zero opens on warm reads, expiry, LRU, non-destructive admission, UTF limits, rollback, and session isolation");
         } finally {
             try (var paths = Files.walk(sandbox)) {
@@ -87,7 +89,7 @@ public final class CartStoreTest {
     }
 
     private static void capacityAndRollback(Path world) throws IOException {
-        CartCache cache = new CartCache(3000, 1_000_000, () -> 0);
+        CartCache cache = new CartCache(700, 1_000_000, () -> 0);
         CartStore first = new CartStore(world, cache);
         CartStore other = new CartStore(world.resolve("other"), cache);
         UUID oldest = first.write(stream -> stream.write(11));
@@ -105,7 +107,7 @@ public final class CartStoreTest {
         UUID big = first.write(stream -> {
             for (int offset = 0; offset < oversized.length; offset += 100) {
                 stream.write(oversized, offset, 100);
-                check(cache.allocatedBytes() <= 3000, "Capture and entries exceeded shared byte budget");
+                check(cache.allocatedBytes() <= 700, "Write and entries exceeded shared byte budget");
             }
         });
         check(Arrays.equals(oversized, first.read(big, InputStream::readAllBytes)), "Oversized record lost bytes");
@@ -156,7 +158,7 @@ public final class CartStoreTest {
                 }
                 throw new IOException("abort after streaming");
             });
-            throw new AssertionError("An aborted capture was published");
+            throw new AssertionError("An aborted write was published");
         } catch (IOException expected) {
             check("abort after streaming".equals(expected.getMessage()), "Unexpected I/O failure");
         }
@@ -237,7 +239,7 @@ public final class CartStoreTest {
     }
 
     private static void duplicateAdmission(Path world) throws IOException {
-        var cache = new CartCache(3000, 1_000_000, () -> 0);
+        var cache = new CartCache(700, 1_000_000, () -> 0);
         var store = new CartStore(world, cache);
         store.write(out -> out.write(1));
         UUID hot = store.write(out -> out.write(2));
@@ -255,7 +257,7 @@ public final class CartStoreTest {
     }
 
     private static void concurrentClose(Path world) throws Exception {
-        CartCache cache = new CartCache(3000, 1_000_000, () -> 0);
+        CartCache cache = new CartCache(700, 1_000_000, () -> 0);
         CartStore first = new CartStore(world, cache);
         UUID id = first.write(stream -> stream.write(17));
         CountDownLatch started = new CountDownLatch(1);
@@ -292,7 +294,7 @@ public final class CartStoreTest {
             check(cache.allocatedBytes() == 0, "An in-flight read repopulated the closed cache");
 
             CartStore writer = new CartStore(world, cache);
-            byte[] body = new byte[1500];
+            byte[] body = new byte[400];
             CountDownLatch buffering = new CountDownLatch(1);
             CountDownLatch publish = new CountDownLatch(1);
             var writing = executor.submit(() -> writer.write(stream -> {
@@ -309,9 +311,10 @@ public final class CartStoreTest {
                 check(buffering.await(5, TimeUnit.SECONDS), "Concurrent capture did not start");
                 CartStore contender = new CartStore(world.resolve("contender"), cache);
                 UUID written = contender.write(stream -> stream.write(99));
-                check(cache.allocatedBytes() <= 3000, "Concurrent captures exceeded the budget");
+                check(cache.allocatedBytes() <= 700, "Concurrent operations exceeded the budget");
                 check(Files.readAllBytes(record(world.resolve("contender"), written))[0] == 99,
                     "An unavailable cache buffer interrupted a successful disk write");
+                contender.close();
                 writer.close();
             } finally {
                 publish.countDown();
@@ -323,6 +326,59 @@ public final class CartStoreTest {
             finish.countDown();
             executor.shutdownNow();
         }
+    }
+
+    private static void bufferedWrites(Path world) throws IOException {
+        var cache = new CartCache(256 * 1024, 1_000_000, () -> 0);
+        var store = new CartStore(world, cache);
+        UUID split = store.write(stream -> {
+            stream.write(1);
+            stream.flush();
+            stream.write(2);
+        });
+        byte[] full = new byte[65536];
+        new java.util.Random(17).nextBytes(full);
+        UUID direct = store.write(stream -> stream.write(full));
+        Files.delete(record(world, split));
+        Files.delete(record(world, direct));
+        check(Arrays.equals(store.read(split, InputStream::readAllBytes), new byte[]{1, 2}), "Split write was not warm");
+        check(Arrays.equals(store.read(direct, InputStream::readAllBytes), full), "Direct write was not warm");
+        store.close();
+    }
+
+    private static void largeRecordAdmission(Path world) throws IOException {
+        var cache = new CartCache(256 * 1024, 1_000_000, () -> 0);
+        var store = new CartStore(world, cache);
+        byte[] bytes = new byte[70 * 1024];
+        new java.util.Random(42).nextBytes(bytes);
+        UUID id = store.write(stream -> {
+            stream.write(bytes, 0, 17);
+            stream.flush();
+            stream.write(bytes, 17, bytes.length - 17);
+        });
+        Path file = record(world, id);
+        Files.delete(file);
+        check(Arrays.equals(store.read(id, InputStream::readAllBytes), bytes), "Large successful write was not warm");
+        store.close();
+        Files.write(file, bytes);
+        var reopened = new CartStore(world, cache);
+        check(reopened.read(id, InputStream::read) == (bytes[0] & 255), "Partial read changed record bytes");
+        check(cache.allocatedBytes() == 0, "Partial large read populated the cache");
+        try {
+            reopened.read(id, stream -> {
+                stream.readAllBytes();
+                throw new IOException("rejected large record");
+            });
+            throw new AssertionError("Large decode failure did not propagate");
+        } catch (IOException expected) {
+            check("rejected large record".equals(expected.getMessage()), "Unexpected large record failure");
+        }
+        check(cache.allocatedBytes() == 0, "Failed large decode retained its reservation");
+        check(Arrays.equals(reopened.read(id, InputStream::readAllBytes), bytes), "Complete large read changed bytes");
+        Files.delete(file);
+        check(Arrays.equals(reopened.read(id, InputStream::readAllBytes), bytes), "Complete large read was not warm");
+        reopened.close();
+        check(cache.allocatedBytes() == 0, "Closing a large record retained cache space");
     }
 
     private static byte[] decompress(InputStream stream) throws IOException {

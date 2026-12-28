@@ -134,10 +134,6 @@ public enum CartPlacement {
         return false;
     }
 
-    public static boolean isDisassemblyApproved(Entity entity) {
-        return approvedDisassembly(entity);
-    }
-
     public static boolean hasUnsafeContraptionCoupling(AbstractMinecart cart) {
         MinecartController controller = CapabilityMinecartController.getIfPresent(cart.level(), cart.getUUID());
         if (controller == null) {

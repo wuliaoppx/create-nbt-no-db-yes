@@ -101,7 +101,7 @@ def check_scenarios(platform, text, log):
     else:
         # Verify each generated case, not only a green test count. There is also one
         # asynchronous @GameTest for the original pickup/placement sequence.
-        suite = ROOT / platform / f'src/gameTest/java/io/github/cartvault/{platform}/CartVaultGameTest.java'
+        suite = ROOT / platform / 'src/gameTest/java/io/github/cartvault/create/CartVaultGameTest.java'
         ids = re.findall(r'\btest\("([\w-]+)"', suite.read_text(encoding='utf-8'))
         required = set(ids)
         seen = Counter(re.findall(r'CART_VAULT_GAMETEST_OK ([\w-]+)', text))
@@ -230,7 +230,7 @@ def verify(platform, work, options):
             shutil.copyfile(jar, tested)
             with ZipFile(fixtures) as tests, ZipFile(tested, 'a') as target:
                 for name in tests.namelist():
-                    if (name.startswith('io/github/cartvault/forge/CartVaultGameTest') and name.endswith('.class')
+                    if (name.startswith('io/github/cartvault/create/CartVaultGameTest') and name.endswith('.class')
                             or name == 'data/cart_vault/structures/game_test.nbt'):
                         target.writestr(name, tests.read(name))
             with ZipFile(tested) as tests, ZipFile(jar) as production:

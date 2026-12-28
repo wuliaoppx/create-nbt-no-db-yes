@@ -1,18 +1,16 @@
 package io.github.cartvault.storage;
 
+import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
 import java.util.function.LongSupplier;
 
 final class CartCache {
-    // Account for the allocated arrays and approximate the small objects around them.
     private static final int ENTRY_WEIGHT = 256;
-    private static final int BLOCK_SIZE = 1024;
-    private static final int BLOCK_WEIGHT = BLOCK_SIZE + 48;
 
     private final long budget;
     private final long idleNanos;
@@ -29,16 +27,22 @@ final class CartCache {
     }
 
     boolean mightFit(long length) {
-        return length > 0 && length <= budget && weightOf(length) <= budget;
+        return length > 0 && length <= Integer.MAX_VALUE - 8 && weight(length) <= budget;
     }
 
-    private static long weightOf(long length) {
-        return ENTRY_WEIGHT + ((length + BLOCK_SIZE - 1) / BLOCK_SIZE) * BLOCK_WEIGHT;
+    private static long weight(long length) {
+        return length + ENTRY_WEIGHT;
     }
 
-    synchronized boolean hasSpareSpace(long length) {
+    synchronized Payload reserve(CartStore store, long length) {
+        if (store.cacheClosed || !mightFit(length)) {
+            return null;
+        }
         discardExpired(clock.getAsLong());
-        return mightFit(length) && weightOf(length) <= budget - allocatedBytes;
+        if (weight(length) > budget - allocatedBytes) {
+            return null;
+        }
+        return allocate(new byte[(int) length]);
     }
 
     synchronized Payload acquire(CartStore store, UUID id) {
@@ -66,19 +70,17 @@ final class CartCache {
 
     synchronized void release(Payload payload) {
         if (--payload.references == 0) {
-            allocatedBytes -= payload.weight;
-            payload.head = null;
-            payload.tail = null;
+            allocatedBytes -= weight(payload.bytes.length);
+            payload.bytes = null;
         }
     }
 
     synchronized void sweep() {
         long now = clock.getAsLong();
-        if (now - lastSweep < Math.min(idleNanos, 30_000_000_000L)) {
-            return;
+        if (now - lastSweep >= Math.min(idleNanos, 30_000_000_000L)) {
+            discardExpired(now);
+            lastSweep = now;
         }
-        discardExpired(now);
-        lastSweep = now;
     }
 
     synchronized void close(CartStore store) {
@@ -96,42 +98,61 @@ final class CartCache {
         return allocatedBytes;
     }
 
-    // Only verified data already held in a small I/O buffer may evict. Do a
-    // complete fit check first: leases and in-flight captures are not victims.
-    synchronized void admit(CartStore store, UUID id, byte[] data, int length) {
-        if (store.cacheClosed || !mightFit(length)) return;
-        discardExpired(clock.getAsLong());
-        // Another cold reader may have admitted the same immutable record while we decoded it.
-        if (entries.containsKey(new Key(store, id))) return;
-        long needed = weightOf(length) - (budget - allocatedBytes);
-        if (needed > 0) {
-            long replaceable = 0;
-            for (Payload payload : entries.values()) {
-                if (payload.references == 1) replaceable += payload.weight;
-                if (replaceable >= needed) break;
-            }
-            if (replaceable < needed) return;
-            var iterator = entries.values().iterator();
-            while (needed > 0) {
-                Payload eldest = iterator.next();
-                if (eldest.references == 1) {
-                    needed -= eldest.weight;
-                    remove(iterator, eldest);
-                }
-            }
-        }
-        try (var capture = new Capture(store)) {
-            capture.append(data, 0, length);
-            capture.publish(id, length);
+    synchronized void publish(CartStore store, UUID id, Payload payload) {
+        Key key = new Key(store, id);
+        if (!store.cacheClosed && !entries.containsKey(key)) {
+            payload.lastAccess = clock.getAsLong();
+            payload.references++;
+            entries.put(key, payload);
         }
     }
 
-    private boolean reserve(CartStore store, long weight) {
-        if (store.cacheClosed || weight > budget) return false;
-        if (weight > budget - allocatedBytes) discardExpired(clock.getAsLong());
-        if (weight > budget - allocatedBytes) return false;
-        allocatedBytes += weight;
+    void admit(CartStore store, UUID id, byte[] bytes) {
+        admit(store, id, bytes, bytes.length);
+    }
+
+    synchronized void admit(CartStore store, UUID id, byte[] bytes, int length) {
+        if (store.cacheClosed || !mightFit(length) || entries.containsKey(new Key(store, id))) {
+            return;
+        }
+        discardExpired(clock.getAsLong());
+        long needed = weight(length) - (budget - allocatedBytes);
+        if (needed > 0 && !evict(needed)) {
+            return;
+        }
+        Payload payload = allocate(length == bytes.length ? bytes : Arrays.copyOf(bytes, length));
+        publish(store, id, payload);
+        release(payload);
+    }
+
+    private boolean evict(long needed) {
+        long replaceable = 0;
+        for (Payload payload : entries.values()) {
+            if (payload.references == 1) {
+                replaceable += weight(payload.bytes.length);
+                if (replaceable >= needed) {
+                    break;
+                }
+            }
+        }
+        if (replaceable < needed) {
+            return false;
+        }
+        var iterator = entries.values().iterator();
+        while (needed > 0) {
+            Payload eldest = iterator.next();
+            if (eldest.references == 1) {
+                needed -= weight(eldest.bytes.length);
+                remove(iterator, eldest);
+            }
+        }
         return true;
+    }
+
+    private Payload allocate(byte[] bytes) {
+        Payload payload = new Payload(bytes);
+        allocatedBytes += weight(bytes.length);
+        return payload;
     }
 
     private void discardExpired(long now) {
@@ -150,169 +171,19 @@ final class CartCache {
         release(payload);
     }
 
-    final class Capture implements AutoCloseable {
-        private final CartStore store;
-        private Payload payload;
-        private boolean discarded;
-
-        // A streaming read may still fail its checksum or codec, even with a known size.
-        Capture(CartStore store) {
-            this.store = store;
-        }
-
-        void append(int value) {
-            if (ensureWritable()) {
-                payload.tail.bytes[payload.tail.used++] = (byte) value;
-                payload.length++;
-            }
-        }
-
-        void append(byte[] bytes, int offset, int length) {
-            if (discarded || length == 0) {
-                return;
-            }
-            if (!mightFit((payload == null ? 0 : payload.length) + (long) length)) {
-                close();
-                return;
-            }
-            while (length > 0 && ensureWritable()) {
-                Block tail = payload.tail;
-                int count = Math.min(length, BLOCK_SIZE - tail.used);
-                System.arraycopy(bytes, offset, tail.bytes, tail.used, count);
-                tail.used += count;
-                payload.length += count;
-                offset += count;
-                length -= count;
-            }
-        }
-
-        void publish(UUID id, long length) {
-            synchronized (CartCache.this) {
-                if (payload == null || payload.length != length || store.cacheClosed) {
-                    return;
-                }
-                payload.lastAccess = clock.getAsLong();
-                Payload previous = entries.put(new Key(store, id), payload);
-                payload = null;
-                if (previous != null) {
-                    release(previous);
-                }
-            }
-        }
-
-        private boolean ensureWritable() {
-            if (discarded) {
-                return false;
-            }
-            if (payload != null && payload.tail.used < BLOCK_SIZE) {
-                return true;
-            }
-            synchronized (CartCache.this) {
-                int weight = BLOCK_WEIGHT + (payload == null ? ENTRY_WEIGHT : 0);
-                if (!reserve(store, weight)) {
-                    close();
-                    return false;
-                }
-                Block block = new Block();
-                if (payload == null) {
-                    payload = new Payload();
-                    payload.head = block;
-                } else {
-                    payload.tail.next = block;
-                }
-                payload.tail = block;
-                payload.weight += weight;
-                return true;
-            }
-        }
-
-        long length() {
-            return payload == null ? 0 : payload.length;
-        }
-
-        @Override
-        public void close() {
-            discarded = true;
-            if (payload != null) {
-                release(payload);
-                payload = null;
-            }
-        }
-    }
-
-    private record Key(CartStore store, UUID id) {
-    }
-
-    private static final class Block {
-        private final byte[] bytes = new byte[BLOCK_SIZE];
-        private int used;
-        private Block next;
-    }
+    private record Key(CartStore store, UUID id) {}
 
     static final class Payload {
-        private Block head;
-        private Block tail;
-        private long length;
-        private long weight;
+        byte[] bytes;
         private long lastAccess;
         private int references = 1;
 
+        private Payload(byte[] bytes) {
+            this.bytes = bytes;
+        }
+
         InputStream open() {
-            return new InputStream() {
-                private Block block = head;
-                private int offset;
-                private long remaining = length;
-
-                @Override
-                public int read() {
-                    if (block == null) {
-                        return -1;
-                    }
-                    int value = Byte.toUnsignedInt(block.bytes[offset++]);
-                    remaining--;
-                    advance();
-                    return value;
-                }
-
-                @Override
-                public int read(byte[] bytes, int start, int length) {
-                    Objects.checkFromIndexSize(start, length, bytes.length);
-                    if (length == 0) {
-                        return 0;
-                    }
-                    if (block == null) {
-                        return -1;
-                    }
-                    int read = 0;
-                    while (block != null && read < length) {
-                        int count = Math.min(length - read, block.used - offset);
-                        System.arraycopy(block.bytes, offset, bytes, start + read, count);
-                        read += count;
-                        offset += count;
-                        advance();
-                    }
-                    remaining -= read;
-                    return read;
-                }
-
-                private void advance() {
-                    if (offset == block.used) {
-                        block = block.next;
-                        offset = 0;
-                    }
-                }
-
-                @Override
-                public int available() {
-                    return (int) Math.min(remaining, Integer.MAX_VALUE);
-                }
-
-                @Override
-                public void close() {
-                    block = null;
-                    remaining = 0;
-                }
-            };
+            return new ByteArrayInputStream(bytes);
         }
     }
 }

@@ -10,6 +10,7 @@ import com.zurrtum.create.content.contraptions.OrientedContraptionEntity;
 import com.zurrtum.create.content.contraptions.mounted.MinecartContraptionItem;
 import io.github.cartvault.fabric.CartPlacement;
 import io.github.cartvault.fabric.CartVault;
+import io.github.cartvault.fabric.LandingChecks;
 import io.github.cartvault.fabric.PlacementSource;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
@@ -127,7 +128,7 @@ abstract class MinecartContraptionItemMixin {
                 "Empty the minecart's own chest before picking up the contraption.").withStyle(ChatFormatting.RED));
             return false;
         }
-        if (cartVault$hasBearingChild(assembly)) {
+        if (LandingChecks.hasBearingChild(assembly)) {
             player.sendOverlayMessage(Component.translatableWithFallback("cart_vault.bearing_attached",
                 "Disassemble the attached bearing contraption before pickup.").withStyle(ChatFormatting.RED));
             return false;
@@ -138,20 +139,6 @@ abstract class MinecartContraptionItemMixin {
             return false;
         }
         return true;
-    }
-
-    @Unique
-    private static boolean cartVault$hasBearingChild(OrientedContraptionEntity assembly) {
-        var parent = assembly.getContraption();
-        for (Entity passenger : assembly.getPassengers()) {
-            if (passenger instanceof OrientedContraptionEntity && parent.getBearingPosOf(passenger.getUUID()) != null) {
-                return true;
-            }
-        }
-        // Mirror Fly's onEntityInitialize: a linked child exists even before its first ride.
-        return !assembly.level().getEntitiesOfClass(OrientedContraptionEntity.class,
-            assembly.getBoundingBox().inflate(1), child -> child != assembly && child.isAlive()
-                && parent.getBearingPosOf(child.getUUID()) != null).isEmpty();
     }
 
     @WrapOperation(method = "wrenchCanBeUsedToPickUpMinecartContraptions", at = @At(value = "INVOKE", target =

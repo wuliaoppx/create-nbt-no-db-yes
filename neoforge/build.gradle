@@ -4,14 +4,14 @@ plugins {
 }
 
 group = 'io.github.cartvault'
-version = '0.2.6'
+version = '0.3.0'
 
 base {
     archivesName = 'create-nbt-no-db-yes-neoforge-1.21.1'
 }
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
-sourceSets.main.java.srcDir('../common/src/main/java')
+sourceSets.main.java.srcDirs('../common/src/main/java', '../common/src/create/java')
 apply from: '../common/verification.gradle'
 apply from: '../common/create-libraries.gradle'
 if (providers.gradleProperty('verifyCartVault').isPresent()) {
@@ -60,6 +60,6 @@ tasks.withType(JavaCompile).configureEach {
 }
 
 tasks.named('jar').configure {
-    exclude 'io/github/cartvault/neoforge/CartVaultGameTest*.class', 'data/cart_vault/structure/game_test.nbt'
+    exclude 'io/github/cartvault/create/CartVaultGameTest*.class', 'data/cart_vault/structure/game_test.nbt'
     from('../LICENSE') { into 'META-INF' }
 }

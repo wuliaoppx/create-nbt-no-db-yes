@@ -10,7 +10,7 @@
     "ContraptionActorStopAccessor",
     "CartAssemblerMixin",
     "MountedPassengerMixin",
-    "MultiblockAccessor",
+    "ContraptionAccessor",
     "DeployerMovingInteractionMixin",
     "PortableInterfaceMixin",
     "UnsafeMinecartRemovalMixin",

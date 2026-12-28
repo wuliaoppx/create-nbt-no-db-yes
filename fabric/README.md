@@ -8,7 +8,7 @@ Create Fly 原有的拾取权限、禁止拾取配置和物品包大小检查仍
 
 ## 构建
 
-使用 Java 25，从 `fabric` 目录执行 `./gradlew build`（Windows 使用 `./gradlew.bat build`）。构建使用 Mojang 官方服务端包及相同发行版的 Create Fly。当前正式包为 `build/libs/create-nbt-no-db-yes-fabric-26.1.2-0.2.6.jar`，也可以从 [GitHub Releases](https://github.com/wuliaoppx/create-nbt-no-db-yes/releases/tag/v0.2.6) 下载。
+使用 Java 25，从 `fabric` 目录执行 `./gradlew build`（Windows 使用 `./gradlew.bat build`）。构建使用 Mojang 官方服务端包及相同发行版的 Create Fly。本地构建产物为 `build/libs/create-nbt-no-db-yes-fabric-26.1.2-0.3.0.jar`。已发布的 0.2.6 可从 [GitHub Releases](https://github.com/wuliaoppx/create-nbt-no-db-yes/releases/tag/v0.2.6) 下载。
 
 ## 专用服务端验证
 
